@@ -12,6 +12,69 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 
+struct PointerButtonProbe {
+    composer: FocusHandle,
+    host: FocusHandle,
+    clicks: Rc<Cell<usize>>,
+    preserve_focus: bool,
+    visible: bool,
+}
+
+impl Render for PointerButtonProbe {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::prelude::*;
+        gpui::div()
+            .id("pointer-probe-host")
+            .track_focus(&self.host)
+            .flex()
+            .flex_col()
+            .w(gpui::px(240.))
+            .h(gpui::px(100.))
+            .child(
+                gpui::div()
+                    .id("pointer-probe-composer")
+                    .track_focus(&self.composer)
+                    .h(gpui::px(40.)),
+            )
+            .when(self.visible, |host| {
+                let button = Button::new("pointer-probe-jump", "Jump", ButtonColors::default())
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(Box::new(cx.listener(|this, _, _, cx| {
+                        this.clicks.set(this.clicks.get() + 1);
+                        this.visible = false;
+                        cx.notify();
+                    })));
+                host.child(if self.preserve_focus {
+                    button.preserve_focus_on_click()
+                } else {
+                    button
+                })
+            })
+    }
+}
+
+#[test]
+fn a_disappearing_toolbar_button_keeps_the_composer_focus() {
+    for preserve_focus in [false, true] {
+        let clicks = Rc::new(Cell::new(0));
+        let mut cx = TestAppContext::single();
+        let (probe, cx) = cx.add_window_view(|_, cx| PointerButtonProbe {
+            composer: cx.focus_handle(),
+            host: cx.focus_handle(),
+            clicks: clicks.clone(),
+            preserve_focus,
+            visible: true,
+        });
+        cx.update(|window, cx| probe.read(cx).composer.clone().focus(window, cx));
+        cx.simulate_click(gpui::point(gpui::px(120.), gpui::px(56.)), Default::default());
+        assert_eq!(clicks.get(), 1, "the actual pointer click must activate once");
+        cx.update(|window, cx| {
+            assert!(!probe.read(cx).visible, "the clicked control must disappear");
+            assert_eq!(probe.read(cx).composer.is_focused(window), preserve_focus);
+        });
+    }
+}
+
 struct KeyboardButtonProbe {
     focus_handle: FocusHandle,
     clicks: Rc<Cell<usize>>,

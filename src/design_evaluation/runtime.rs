@@ -629,6 +629,7 @@ impl Evaluator {
                                         entity: view,
                                     },
                                 );
+                                app.pending_focus = Some(crate::FocusTarget::ChatPrompt);
                                 cx.notify();
                             });
                         }

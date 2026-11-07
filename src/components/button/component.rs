@@ -37,6 +37,7 @@ pub struct Button {
     focused: bool,
     on_click: Option<Rc<OnClickCallback>>,
     focus_handle: Option<FocusHandle>,
+    preserve_focus_on_click: bool,
 }
 
 impl Button {
@@ -60,6 +61,7 @@ impl Button {
             focused: false,
             on_click: None,
             focus_handle: None,
+            preserve_focus_on_click: false,
         }
     }
 
@@ -125,6 +127,13 @@ impl Button {
     /// Set the focus handle for keyboard accessibility
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
+        self
+    }
+
+    /// Keep typing in the current editor when a mouse activates a toolbar
+    /// control. The button remains reachable through keyboard navigation.
+    pub fn preserve_focus_on_click(mut self) -> Self {
+        self.preserve_focus_on_click = true;
         self
     }
 
@@ -202,6 +211,7 @@ impl RenderOnce for Button {
             focused,
             on_click,
             focus_handle,
+            preserve_focus_on_click,
         } = self;
         let on_click_callback = on_click.clone();
         let on_click_for_key = on_click;
@@ -391,6 +401,14 @@ impl RenderOnce for Button {
         // Add focus tracking and keyboard handler if focus_handle is provided
         if let Some(handle) = focus_handle {
             button = button.track_focus(&handle.tab_stop(show_pointer));
+
+            if preserve_focus_on_click {
+                // This must be on the button itself: an ancestor receives the
+                // bubbling event after the button's default focus transfer.
+                button = button.on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                });
+            }
 
             if show_pointer {
                 if let Some(callback) = on_click_for_key {

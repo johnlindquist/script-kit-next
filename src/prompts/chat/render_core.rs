@@ -523,15 +523,6 @@ impl Render for ChatPrompt {
             let entity = cx.entity();
             // KNOWN: Vec clone needed to move turns snapshot into list closure; Arc-backed snapshots would avoid per-render cloning.
             let turns_snapshot = self.conversation_turns_cache.clone();
-            // ONE follow-tail authority, shared with Agent Chat. This used to
-            // read `user_has_scrolled_up`, a shadow flag Flow maintained
-            // alongside the list's own state — two sources of truth for one
-            // question, which agree right up until they don't.
-            //
-            // `set_follow_tail(has_turns && !user_has_scrolled_up)` below keeps
-            // the ListState in sync with the flag, so this is the same answer
-            // asked of the component that actually owns it.
-            let show_scroll_to_latest = self.show_jump_to_latest();
             let turns_list = list(self.turns_list_state.clone(), move |ix, _window, cx| {
                 entity.update(cx, |this, cx| {
                     if let Some(turn) = turns_snapshot.get(ix) {
@@ -599,36 +590,6 @@ impl Render for ChatPrompt {
                 )
                 .child(turns_list)
                 .vertical_scrollbar(&self.turns_list_state)
-                .when(show_scroll_to_latest, |el| {
-                    el.child(
-                        div()
-                            .id("chat-scroll-to-latest-pill")
-                            .absolute()
-                            .bottom(px(12.0))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .id("chat-scroll-to-latest-button")
-                                    .debug_selector(|| "chat-scroll-to-latest-button".to_string())
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded_full()
-                                    .bg(rgba((theme_colors.ui.border << 8) | 0xCC))
-                                    .text_color(rgb(theme_colors.text.primary))
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(rgba((theme_colors.ui.border << 8) | 0xE6)))
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.force_scroll_turns_to_bottom();
-                                        cx.notify();
-                                    }))
-                                    .child("Jump to latest"),
-                            ),
-                    )
-                })
                 .into_any_element()
         } else {
             div()
@@ -678,7 +639,16 @@ impl Render for ChatPrompt {
             prompt = prompt.child(attachment);
         }
 
-        prompt = prompt.child(messages_content);
+        prompt = prompt.child(messages_content).child(
+            crate::components::list_scroll_affordance::render_jump_to_latest_slot(
+                &self.theme,
+                self.show_jump_to_latest(),
+                cx.listener(|this, _event, _window, cx| {
+                    this.force_scroll_turns_to_bottom();
+                    cx.notify();
+                }),
+            ),
+        );
 
         // Footer: a transcript-only host owns the native footer, so the
         // internal hint strip is suppressed — one footer, and no

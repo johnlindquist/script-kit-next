@@ -75,7 +75,7 @@ impl ScriptListApp {
         }
         if show_jump_to_latest {
             let mut jump = protocol::ElementInfo::button(0, "Jump to latest");
-            jump.semantic_id = "chat-scroll-to-latest-button".to_string();
+            jump.semantic_id = crate::components::list_scroll_affordance::JUMP_TO_LATEST_ID.to_string();
             jump.index = None;
             Self::push_limited_element(&mut elements, limit, jump);
         }

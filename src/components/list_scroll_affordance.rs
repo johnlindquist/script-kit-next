@@ -1,11 +1,16 @@
-//! Decorative chrome for scrollable list boundaries.
+//! Shared chrome and controls for scrollable list boundaries.
 //!
-//! The renderer deliberately owns no interaction or scroll state. Callers
-//! derive progress from logical geometry and mount this fixed paint layer
-//! above the translated row subtree, leaving hit testing and scrollbars alone.
+//! Callers own scroll state. Boundary occlusion is a fixed paint layer above
+//! translated rows; transcript navigation occupies a fixed slot outside them.
 
-use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, rgba, AnyElement, Pixels};
+use gpui::{
+    div, linear_color_stop, linear_gradient, prelude::*, px, rgba, AnyElement, App, ClickEvent,
+    Pixels, Window,
+};
 
+use super::button::{
+    Button, ButtonColors, ButtonVariant, BUTTON_GHOST_HEIGHT, BUTTON_GHOST_PADDING_Y,
+};
 use crate::designs::MainMenuListTokens;
 
 #[inline]
@@ -55,6 +60,40 @@ pub(crate) fn render_top_occlusion_at(
 }
 
 // ── Jump-to-latest affordance ─────────────────────────────────────────────
+
+pub(crate) const JUMP_TO_LATEST_ID: &str = "chat-scroll-to-latest-button";
+const JUMP_TO_LATEST_SLOT_HEIGHT: f32 = BUTTON_GHOST_HEIGHT + 2.0 * BUTTON_GHOST_PADDING_Y;
+
+/// Reserve the navigation slot even when the transcript is empty or following
+/// its tail. Toggling the control must neither cover words nor resize the list.
+pub(crate) fn render_jump_to_latest_slot(
+    theme: &crate::theme::Theme,
+    visible: bool,
+    on_jump: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id("transcript-navigation-slot")
+        .debug_selector(|| "transcript-navigation-slot".to_string())
+        .w_full()
+        .h(px(JUMP_TO_LATEST_SLOT_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(visible, |slot| {
+            slot.child(
+                Button::new(
+                    JUMP_TO_LATEST_ID,
+                    "Jump to latest",
+                    ButtonColors::from_theme(theme),
+                )
+                .variant(ButtonVariant::Ghost)
+                .preserve_focus_on_click()
+                .on_click(Box::new(on_jump)),
+            )
+        })
+        .into_any_element()
+}
 
 /// Should a transcript show a "jump to latest" affordance?
 ///
