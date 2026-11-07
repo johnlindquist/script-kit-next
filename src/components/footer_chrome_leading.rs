@@ -93,7 +93,6 @@ where
         .h(px(footer_button_height(metrics.height_px)))
         .min_w(px(0.0))
         .flex()
-        .flex_none()
         .items_center()
         .gap(px(FOOTER_LEFT_INFO_GAP_PX))
         .px(px(footer_centered_action_edge_padding_x()))

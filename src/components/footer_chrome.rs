@@ -118,6 +118,9 @@ fn glass_capsule_row_with_cleanup(
             let wrapper_id = SharedString::from(format!("glass-capsule-{group}-{index}"));
             let wrapper = div()
                 .id(wrapper_id)
+                // The child hugs its contents. Shrinking only this wrapper
+                // would let its painted label overlap the next capsule.
+                .flex_none()
                 .min_w(px(0.0))
                 .flex()
                 .flex_row()
@@ -460,17 +463,17 @@ fn render_footer_action_rail_with_leading_and_cleanup(
         .when_some(leading, |rail, leading| {
             rail.child(
                 div()
-                    .flex_none()
+                    .flex_1()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .child(leading),
             )
         })
-        .child(div().flex_1());
+        .when(!has_leading, |rail| rail.child(div().flex_1()));
 
     glass_capsule_row_with_cleanup(
         id,
-        usize::from(has_leading) + 1,
+        1,
         Some(rail.button_radius_px),
         rail_element,
         buttons,
