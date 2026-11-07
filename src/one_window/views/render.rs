@@ -626,6 +626,8 @@ fn staged_icon(icon: Option<&str>) -> &'static str {
         Some("panel-left") => "panel-left",
         Some("panel-right") => "panel-right",
         Some("copy") => "copy",
+        Some("pin") => "pin",
+        Some("pin-off") => "pin-off",
         Some("append" | "edit") => "edit",
         Some("open") => "arrowright",
         Some("undo") => "close",
