@@ -94,6 +94,15 @@ pub fn upsert_snippet_section(
     let mut metadata = existing
         .map(|section| section.metadata.clone())
         .unwrap_or_default();
+    // Saving a complete named card replaces its automatic cue, including
+    // replacing it with no cue. An explicit `update` is a partial edit:
+    // changing just the description or body must not turn off expansion.
+    if matches!(draft.operation, SnippetScriptletOperation::Create) || draft.keyword.is_some() {
+        metadata.retain(|k, _| {
+            crate::menu_syntax::snippet_scriptlet::canonical_snippet_metadata_key(k)
+                != Some("keyword")
+        });
+    }
     for (key, value) in &draft.metadata {
         metadata.insert(key.clone(), value.clone());
     }
@@ -380,6 +389,16 @@ fn replace_or_append_section(
     next
 }
 
+/// History saves must use the same labelled metadata and body-safe fences as launcher captures.
+pub fn render_clipboard_snippet_section(keyword: &str, body: &str) -> Result<String, String> {
+    if keyword.is_empty() || !keyword.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) {
+        return Err("Invalid generated snippet keyword".into());
+    }
+    let mut metadata = Map::new();
+    metadata.insert("keyword".into(), Value::String(keyword.to_owned()));
+    render_section(keyword, &metadata, body)
+}
+
 fn render_section(name: &str, metadata: &Map<String, Value>, body: &str) -> Result<String, String> {
     let metadata_lines = render_metadata_lines(metadata)?;
     let fence = match metadata_lines.as_deref() {
@@ -521,6 +540,25 @@ fn slugify(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_writer_and_legacy_reader_recover_the_advertised_keyword() {
+        let key = "counter-1234";
+        let body = "Bring the card\n```\nPrinted example\n```";
+        let section = render_clipboard_snippet_section(key, body).unwrap();
+        let rows = crate::scriptlets::parse_markdown_as_scriptlets(&section, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tool, "paste");
+        assert_eq!(rows[0].scriptlet_content, body);
+        assert_eq!(rows[0].typed_metadata.as_ref().and_then(|m| m.keyword.as_deref()), Some(key));
+
+        let legacy = format!("## {key}\n\n```\nname: {key}\ntool: paste\nkeyword: {key}\n```\n\n```paste\nBring the card\n```\n");
+        let legacy_rows = crate::scriptlets::parse_markdown_as_scriptlets(&legacy, Some("clipboard-snippets.md"));
+        assert_eq!(legacy_rows[0].metadata.keyword.as_deref(), Some(key));
+        assert_eq!(legacy_rows[0].tool, "paste");
+        let unrelated = crate::scriptlets::parse_markdown_as_scriptlets(&legacy, Some("other.md"));
+        assert_eq!(unrelated[0].metadata.keyword, None);
+    }
     use crate::menu_syntax::capture::{parse_capture, CaptureParse};
     use tempfile::TempDir;
 
@@ -684,6 +722,32 @@ mod tests {
 
         assert_eq!(sections[0].body, "Hello");
         assert_eq!(sections[0].description.as_deref(), Some("New desc"));
+    }
+
+    #[test]
+    fn saving_a_named_card_without_a_keyword_retires_just_its_cue() {
+        let tmp = TempDir::new().unwrap();
+        for input in [
+            ";snippet name:Welcome keyword:;desk description:Arrival -- Original",
+            ";snippet name:Queue keyword:;queue -- Take a number",
+            ";snippet update @snippet:;desk description:Reception",
+        ] {
+            upsert_snippet_section(tmp.path(), &draft(input)).unwrap();
+        }
+        let path = snippets_markdown_path(tmp.path());
+        assert_eq!(
+            load_snippet_sections(&path).unwrap()[0].keyword.as_deref(),
+            Some(";desk")
+        );
+        upsert_snippet_section(tmp.path(), &draft(";snippet name:Welcome -- Welcome back"))
+            .unwrap();
+        let sections = load_snippet_sections(&path).unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].name, "Welcome");
+        assert_eq!(sections[0].body, "Welcome back");
+        assert_eq!(sections[0].keyword, None);
+        assert_eq!(sections[0].description.as_deref(), Some("Reception"));
+        assert_eq!(sections[1].keyword.as_deref(), Some(";queue"));
     }
 
     #[test]

@@ -27,14 +27,14 @@ pub struct MatchResult {
     pub trigger: String,
     /// Path to the scriptlet to execute
     pub scriptlet_path: PathBuf,
-    /// Number of characters to delete (length of trigger)
+    /// Number of typed characters to replace, including any disambiguating space.
     pub chars_to_delete: usize,
 }
 /// Trigger detection system for text expansion
 ///
 /// Maintains a rolling buffer of typed characters and checks for matches
-/// against registered triggers. Uses immediate matching - the trigger fires
-/// as soon as the keyword is fully typed.
+/// against registered triggers. Unambiguous keywords fire immediately. If a
+/// keyword also starts a longer one, Space confirms the shorter spelling.
 #[derive(Debug)]
 pub struct KeywordMatcher {
     /// Map of trigger keywords to their scriptlet paths
@@ -52,16 +52,21 @@ struct TriggerPattern {
     scriptlet_path: PathBuf,
     char_count: usize,
     reversed_chars: Vec<char>,
+    /// An exact keyword is still an unfinished spelling of a longer keyword.
+    wait: bool,
 }
 impl TriggerPattern {
-    fn new(keyword: String, scriptlet_path: PathBuf) -> Self {
-        let reversed_chars: Vec<char> = keyword.chars().rev().collect();
+    fn new(keyword: &str, scriptlet_path: PathBuf, spaces: usize, wait: bool) -> Self {
+        let reversed_chars: Vec<char> = std::iter::repeat_n(' ', spaces)
+            .chain(keyword.chars().rev())
+            .collect();
         let char_count = reversed_chars.len();
         Self {
-            keyword,
+            keyword: keyword.to_owned(),
             scriptlet_path,
             char_count,
             reversed_chars,
+            wait,
         }
     }
 
@@ -181,7 +186,7 @@ impl KeywordMatcher {
 
         for candidate in candidates {
             if candidate.matches_buffer_suffix(&self.buffer) {
-                return Some(MatchResult {
+                return (!candidate.wait).then(|| MatchResult {
                     trigger: candidate.keyword.clone(),
                     scriptlet_path: candidate.scriptlet_path.clone(),
                     chars_to_delete: candidate.char_count,
@@ -259,11 +264,35 @@ impl KeywordMatcher {
     fn rebuild_trigger_index(&mut self) {
         self.triggers_by_last_char.clear();
 
-        let mut patterns: Vec<TriggerPattern> = self
-            .triggers
-            .iter()
-            .map(|(keyword, path)| TriggerPattern::new(keyword.clone(), path.clone()))
-            .collect();
+        // A short keyword must not fire halfway through a longer one. Compile
+        // explicit confirmations here, not on the global keystroke hot path.
+        // If a longer phrase continues with literal spaces, wait past those.
+        let mut confirmations = HashMap::<&str, usize>::new();
+        for longer in self.triggers.keys() {
+            if longer.chars().count() > self.max_buffer_size {
+                continue;
+            }
+            for (end, _) in longer.char_indices().skip(1) {
+                let (prefix, tail) = longer.split_at(end);
+                if self.triggers.contains_key(prefix) {
+                    let spaces = confirmations.entry(prefix).or_default();
+                    *spaces = (*spaces).max(1 + tail.bytes().take_while(|b| *b == b' ').count());
+                }
+            }
+        }
+        let mut patterns = Vec::with_capacity(self.triggers.len() + confirmations.len());
+        for (keyword, path) in &self.triggers {
+            let confirmation = confirmations.get(keyword.as_str());
+            patterns.push(TriggerPattern::new(
+                keyword,
+                path.clone(),
+                0,
+                confirmation.is_some(),
+            ));
+            if let Some(&spaces) = confirmation {
+                patterns.push(TriggerPattern::new(keyword, path.clone(), spaces, false));
+            }
+        }
 
         // Prefer longer suffix matches first when multiple triggers can match
         // the same tail (e.g. ":sig" vs "ig").
@@ -688,31 +717,27 @@ mod tests {
         matcher.register_trigger(":sig", PathBuf::from("/test/sig.md"));
         matcher.register_trigger(":sign", PathBuf::from("/test/sign.md"));
 
-        // Type ":sig" - should match first
-        for c in ":sig".chars() {
-            if let Some(result) = matcher.process_keystroke(c) {
-                assert_eq!(result.trigger, ":sig");
-                return;
-            }
-        }
-        panic!("Expected match for :sig");
+        assert!(":sigx"
+            .chars()
+            .all(|c| matcher.process_keystroke(c).is_none()));
+        matcher.backspace();
+        let result = matcher.process_keystroke('n').unwrap();
+        assert_eq!(result.trigger, ":sign");
+        assert_eq!(result.chars_to_delete, 5);
     }
     #[test]
     fn test_longer_trigger_preferred_when_both_match() {
-        // Note: This test documents current behavior - first match wins
-        // If we want longest match, implementation would need to change
         let mut matcher = KeywordMatcher::new();
-        matcher.register_trigger(":sig", PathBuf::from("/test/sig.md"));
-        matcher.register_trigger(":signature", PathBuf::from("/test/signature.md"));
+        matcher.register_trigger("sig", PathBuf::from("/test/short.md"));
+        matcher.register_trigger(":sig", PathBuf::from("/test/long.md"));
 
-        // Type ":sig" - matches immediately
-        for c in ":sig".chars() {
-            if let Some(result) = matcher.process_keystroke(c) {
-                assert_eq!(result.trigger, ":sig");
-                return;
-            }
-        }
-        panic!("Expected match for :sig");
+        // Both suffixes finish on the same keystroke. Use the more specific one.
+        let result = ":sig"
+            .chars()
+            .find_map(|c| matcher.process_keystroke(c))
+            .unwrap();
+        assert_eq!(result.trigger, ":sig");
+        assert_eq!(result.chars_to_delete, 4);
     }
     #[test]
     fn test_match_after_buffer_clear() {
@@ -788,6 +813,48 @@ mod tests {
         }
         panic!("Expected match for :addr1");
     }
+    #[test]
+    fn a_shared_prefix_waits_for_the_longer_keyword_or_an_explicit_space() {
+        let mut m = KeywordMatcher::new();
+        for word in [";desk", ";deskbell", ";desk sign", ";dé"] {
+            m.register_trigger(word, PathBuf::from(word));
+        }
+        let mut spell = |words: &str| {
+            m.clear_buffer();
+            words
+                .chars()
+                .filter_map(|c| m.process_keystroke(c))
+                .map(|r| (r.trigger, r.chars_to_delete))
+                .collect::<Vec<_>>()
+        };
+        assert!(spell(";desk").is_empty());
+        assert!(spell(";deskb").is_empty());
+        assert_eq!(spell(";deskbell"), [(";deskbell".into(), 9)]);
+        assert_eq!(spell(";desk sign"), [(";desk sign".into(), 10)]);
+        assert_eq!(spell(";desk  "), [(";desk".into(), 7)]);
+        assert_eq!(spell(";dé"), [(";dé".into(), 3)]);
+        m.unregister_trigger(";desk sign");
+        m.clear_buffer();
+        assert_eq!(
+            ";desk "
+                .chars()
+                .find_map(|c| m.process_keystroke(c))
+                .unwrap()
+                .chars_to_delete,
+            6
+        );
+        m.unregister_trigger(";deskbell");
+        m.clear_buffer();
+        assert_eq!(
+            ";desk"
+                .chars()
+                .find_map(|c| m.process_keystroke(c))
+                .unwrap()
+                .chars_to_delete,
+            5
+        );
+    }
+
     #[test]
     fn test_case_sensitive_triggers() {
         let mut matcher = KeywordMatcher::new();

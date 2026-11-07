@@ -426,7 +426,7 @@ pub struct ScriptletMetadata {
     pub description: Option<String>,
     /// Text expansion trigger (e.g., "type,,")
     pub keyword: Option<String>,
-    /// Alias trigger - when user types alias + space, immediately run script
+    /// Alias trigger: type the alias, then press Return to run the script
     pub alias: Option<String>,
     /// Any additional metadata key-value pairs
     #[serde(flatten)]
@@ -1045,6 +1045,19 @@ pub fn merge_shared_actions(scriptlet: &mut Scriptlet, shared_actions: &[Scriptl
         }
     }
 }
+/// Older clipboard saves wrote an unlabelled metadata block. Recognize only the exact
+/// shape that writer produced in its own file; arbitrary unlabelled code is not metadata.
+fn old_clipboard_keyword<'a>(section: &'a str, name: &str, source: Option<&str>) -> Option<&'a str> {
+    if std::path::Path::new(source?).file_name()?.to_str()? != "clipboard-snippets.md" { return None; }
+    let mut lines = section.lines().skip(1).skip_while(|line| line.trim().is_empty());
+    let fence = lines.next()?;
+    if !matches!(fence, "```" | "~~~~") || lines.next()?.strip_prefix("name: ")? != name || lines.next()? != "tool: paste" { return None; }
+    let key = lines.next()?.strip_prefix("keyword: ")?;
+    if key != name || key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) || lines.next()? != fence { return None; }
+    let body_fence = lines.find(|line| !line.trim().is_empty())?;
+    (body_fence.strip_suffix("paste") == Some(fence)).then_some(key)
+}
+
 /// Parse a markdown file into scriptlets
 ///
 /// # Format
@@ -1096,8 +1109,11 @@ pub fn parse_markdown_as_scriptlets(content: &str, source_path: Option<&str>) ->
             let typed_metadata = codefence_result.metadata;
             let schema = codefence_result.schema;
 
-            // Also parse HTML comment metadata (legacy format, for backward compatibility)
-            let metadata = parse_html_comment_metadata(section_text);
+            // Also parse HTML comments and the old clipboard writer's narrow legacy format.
+            let mut metadata = parse_html_comment_metadata(section_text);
+            if metadata.keyword.is_none() && typed_metadata.is_none() {
+                metadata.keyword = old_clipboard_keyword(section_text, &name, source_path).map(str::to_owned);
+            }
 
             // Extract code block - prefer codefence result if available, else use legacy extraction
             let code_block = codefence_result
