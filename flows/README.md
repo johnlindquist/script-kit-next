@@ -8,6 +8,8 @@ Migrated from the retired imps/ fleet (codex-imps runtime) on 2026-07-04.
 
 ## App-independent domain ownership
 
+- `crates/sk-one-window/src/shortcut.rs` owns switching between recording and assignment inspection without submitting keys. `src/one_window/shortcut_view.rs` adapts that rule to the shared main list and preserves the recorded chord.
+
 - `crates/sk-one-window/src/{display,display_code,play}.rs` own local display recognition, bounded data, timer/game state and tree structure without GPUI. `src/components/display_preview.rs` renders them with shared theme values; tree-connector spacing belongs inside the subtree, not on its joining bar.
 
 - `crates/sk-personal` owns versioned changes, requests, recovery and the local authoring API. `crates/sk-one-window/src/personal.rs` and `window/subject_tabs.rs` own native roles, action order and dispatch; `src/one_window/personal_rules.rs` is the app adapter.

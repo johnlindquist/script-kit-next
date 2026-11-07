@@ -260,6 +260,32 @@ fn giving_a_script_a_shortcut_records_the_keys_in_the_main_window() {
 }
 
 #[test]
+fn inspecting_shortcuts_keeps_the_proposal_and_enter_only_returns_to_recording() {
+    in_launcher("inspect_shortcuts", 0, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        type_into_launcher(cx, window, &app, "give when is trash day a shortcut");
+        wait(cx, 20);
+        key(&app, cx, Key::Enter);
+        wait(cx, 20);
+        app.update(cx, |app, cx| {
+            app.one_window_shortcut_keystroke(&gpui::Keystroke::parse("cmd-shift-k").unwrap(), cx);
+            let proposal = app.one_window_host.learns.shortcut.as_ref().unwrap().keys.clone();
+            app.one_window_shortcut_keystroke(&gpui::Keystroke::parse("tab").unwrap(), cx);
+            let (heading, rows) = app.one_window_shortcut_rows().unwrap();
+            assert_eq!(heading, "Existing shortcut assignments");
+            assert!(rows.iter().any(|row| row.title.contains("Main launcher")));
+            assert!(app.shortcut_submit_block_reason().is_none());
+            app.one_window_shortcut_keystroke(&gpui::Keystroke::parse("enter").unwrap(), cx);
+            let recording = app.one_window_host.learns.shortcut.as_ref().unwrap();
+            assert_eq!(recording.panel, sk_one_window::shortcut::Panel::Recording);
+            assert_eq!(recording.keys, proposal);
+            assert!(app.shortcut_recorder_state.is_some(), "inspection must not save and close");
+            app.one_window_shortcut_keystroke(&gpui::Keystroke::parse("escape").unwrap(), cx);
+        });
+    });
+}
+
+#[test]
 fn dictation_history_lists_what_you_said_newest_first_and_cmd_k_stages_the_row() {
     let (ids, header, rows, staged) = in_launcher("dictation_history_rows", 0, |cx| {
         let kit = KitDir::new();

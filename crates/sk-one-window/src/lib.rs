@@ -32,6 +32,7 @@ pub mod personal_list;
 pub mod play;
 pub mod row;
 pub mod setup;
+pub mod shortcut;
 pub mod slot;
 pub mod stage;
 pub mod steady;

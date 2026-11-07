@@ -27,7 +27,14 @@ pub(crate) struct Recording {
     pub(crate) head: String,
     pub(crate) keys: RecordedShortcut,
     pub(crate) keys_for: KeysFor,
+    /// A complete chord pressed just before `keys`: the two read as one proposed sequence.
+    pub(crate) first_stroke: Option<RecordedShortcut>,
+    pub(crate) last_complete_at: Option<std::time::Instant>,
+    pub(crate) panel: sk_one_window::shortcut::Panel,
 }
+
+/// A second chord within this long of the first proposes a two-stroke sequence.
+const SEQUENCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
 
 fn press_the_keys(name: &str) -> String {
     format!("Press the keys for {name}")
@@ -69,6 +76,9 @@ impl ScriptListApp {
             return None;
         }
         let recording = self.one_window_host.learns.shortcut.as_ref()?;
+        if recording.panel == sk_one_window::shortcut::Panel::Assignments {
+            return None;
+        }
         shortcut_hint(&recording.keys).or_else(|| {
             (matches!(recording.keys_for, KeysFor::Command)
                 && self.one_window_shortcut_conflict(&recording.keys).is_some())
@@ -123,6 +133,9 @@ impl ScriptListApp {
             head: head.clone(),
             keys: RecordedShortcut::new(),
             keys_for,
+            first_stroke: None,
+            last_complete_at: None,
+            panel: Default::default(),
         });
         self.one_window_open_view(
             OwnView::Shortcut,
@@ -171,6 +184,17 @@ impl ScriptListApp {
         }
         let for_script = matches!(recording.keys_for, KeysFor::Script(_));
         let bare = !keystroke.modifiers.modified();
+        let panel_key = match (bare, keystroke.key.as_str()) {
+            (true, "tab") => Key::Tab,
+            (true, "escape") => Key::Escape,
+            (true, "enter") => Key::Enter,
+            (true, "up") => Key::Up,
+            (true, "down") => Key::Down,
+            _ => Key::Other(keystroke.key.clone()),
+        };
+        if self.one_window_shortcut_inspection_key(&panel_key, cx) {
+            return true;
+        }
         match keystroke.key.as_str() {
             "escape" if bare => self.one_window_shortcut_key(Key::Escape, cx),
             "enter" if bare => self.one_window_shortcut_key(Key::Enter, cx),
@@ -189,8 +213,31 @@ impl ScriptListApp {
                     (false, _) => ("shortcut:empty", "Record shortcut".to_string()),
                 };
                 if let Some(recording) = self.one_window_host.learns.shortcut.as_mut() {
+                    let now = std::time::Instant::now();
+                    if keys.is_complete() {
+                        let follows = recording.keys.is_complete()
+                            && recording.keys != keys
+                            && recording
+                                .last_complete_at
+                                .is_some_and(|at| now.duration_since(at) <= SEQUENCE_WINDOW);
+                        recording.first_stroke = follows.then(|| recording.keys.clone());
+                        recording.last_complete_at = Some(now);
+                    } else if keys.key.is_some() {
+                        recording.first_stroke = None;
+                    }
                     recording.keys = keys;
                 }
+                let rehearsing = self
+                    .one_window_host
+                    .learns
+                    .shortcut
+                    .as_ref()
+                    .is_some_and(|r| r.first_stroke.is_some());
+                let (id, label) = if rehearsing {
+                    ("shortcut:sequence", "Rehearsal only · not saved".to_string())
+                } else {
+                    (id, label)
+                };
                 self.one_window_handle(Event::ViewEnter(EnterTarget::new(id, label)), cx);
                 self.one_window_republish_own(cx);
             }
@@ -217,11 +264,16 @@ impl ScriptListApp {
     /// Enter saves the recorded keys (or hands them to the script); Esc goes back (or cancels
     /// the script's prompt).
     pub(super) fn one_window_shortcut_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.one_window_shortcut_inspection_key(&key, cx) {
+            return;
+        }
         let Some(recording) = self.one_window_host.learns.shortcut.clone() else {
             return;
         };
         let outcome = match key {
             Key::Escape => PromptOutcome::Cancelled,
+            // A rehearsed two-stroke sequence is never bound to its second stroke alone.
+            Key::Enter if recording.first_stroke.is_some() => return,
             Key::Enter if recording.keys.is_complete() => {
                 PromptOutcome::Submitted(SubmitValue::Text(recording.keys.to_hotkey_info_json()))
             }
@@ -251,6 +303,16 @@ impl ScriptListApp {
     /// one row.
     pub(crate) fn one_window_shortcut_rows(&self) -> Option<(String, Vec<Row>)> {
         let recording = self.one_window_host.learns.shortcut.as_ref()?;
+        if recording.panel == sk_one_window::shortcut::Panel::Assignments {
+            let mut rows = vec![Row::new("shortcut:back", "Back to recording · Tab or Esc")
+                .with_sub("Your proposed keys are kept; inspecting assignments never saves them")
+                .with_icon("arrow-left")];
+            rows.extend(self.shortcuts_in_use().into_iter().enumerate().map(|(i, (keys, owner))| {
+                Row::new(format!("shortcut:assigned:{i}"), format!("{keys} · {owner}"))
+                    .with_icon("shortcut")
+            }));
+            return Some(("Existing shortcut assignments".into(), rows));
+        }
         let caps = recording.keys.to_keycaps();
         let title = if caps.is_empty() {
             "Waiting for keys…".to_string()
@@ -263,10 +325,129 @@ impl ScriptListApp {
                 KeysFor::Command => "Enter saves them · Esc backs out",
                 KeysFor::Script(_) => "Enter uses them · Esc cancels",
             });
-        let row = Row::new("shortcut:keys", title)
-            .with_sub(sub)
-            .with_icon("shortcut");
-        Some((recording.head.clone(), vec![row]))
+        let row = match &recording.first_stroke {
+            // Two chords in a row: shown together as one proposed sequence.
+            Some(first) => Row::new(
+                "shortcut:sequence",
+                format!("{} then {}", first.to_keycaps().concat(), caps.concat()),
+            )
+            .with_sub("Proposed two-stroke sequence · neither stroke alone runs it · rehearsal only, nothing is saved")
+            .with_icon("shortcut"),
+            None => Row::new("shortcut:keys", title)
+                .with_sub(sub)
+                .with_icon("shortcut"),
+        };
+        let in_use = self.shortcuts_in_use();
+        let used = Row::new(
+            "shortcut:in-use",
+            match in_use.len() {
+                0 => "Inspect shortcut assignments · Tab".to_string(),
+                n => format!("Inspect {n} existing shortcut assignments · Tab"),
+            },
+        )
+        .with_sub(if in_use.is_empty() {
+            "Any combination is free to choose".to_string()
+        } else {
+            in_use
+                .iter()
+                .map(|(keys, owner)| format!("{keys} {owner}"))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .with_icon("list");
+        Some((recording.head.clone(), vec![row, used]))
+    }
+
+    fn one_window_shortcut_inspection_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
+        use sk_one_window::shortcut::Panel;
+        let Some(recording) = self.one_window_host.learns.shortcut.as_mut() else {
+            return false;
+        };
+        let before = recording.panel;
+        if !recording.panel.key(key) {
+            return false;
+        }
+        let after = recording.panel;
+        if before == after {
+            match key {
+                Key::Up => self.move_selection_up(cx),
+                Key::Down => self.move_selection_down(cx),
+                _ => {}
+            }
+            return true;
+        }
+        let target = if after == Panel::Assignments {
+            EnterTarget::new("shortcut:inspect", "Back to recording")
+        } else {
+            let recording = self.one_window_host.learns.shortcut.as_ref().unwrap();
+            let caps = recording.keys.to_keycaps().concat();
+            let for_script = matches!(recording.keys_for, KeysFor::Script(_));
+            if recording.first_stroke.is_some() {
+                EnterTarget::new("shortcut:sequence", "Rehearsal only · not saved")
+            } else if !recording.keys.is_complete() {
+                EnterTarget::new("shortcut:empty", "Record shortcut")
+            } else if let Some(owner) = (!for_script).then(|| self.one_window_shortcut_conflict(&recording.keys)).flatten() {
+                EnterTarget::new("shortcut:conflict", format!("Already used by {owner}"))
+            } else if for_script {
+                EnterTarget::new("shortcut:use", format!("Use {caps}"))
+            } else {
+                EnterTarget::new("shortcut:save", format!("Save {caps}"))
+            }
+        };
+        self.one_window_handle(Event::ViewEnter(target), cx);
+        self.one_window_republish_own(cx);
+        true
+    }
+
+    /// Every shortcut already assigned (configured app hotkeys, registered hotkeys and script
+    /// shortcuts), as keys and owner.
+    pub(crate) fn shortcuts_in_use(&self) -> Vec<(String, String)> {
+        fn caps(hk: &crate::config::HotkeyConfig) -> String {
+            let mut out = String::new();
+            for m in &hk.modifiers {
+                out.push_str(match m.to_lowercase().as_str() {
+                    "meta" | "cmd" | "command" => "⌘",
+                    "ctrl" | "control" => "⌃",
+                    "alt" | "option" | "opt" => "⌥",
+                    "shift" => "⇧",
+                    _ => "",
+                });
+            }
+            let key = hk.key.trim_start_matches("Key").trim_start_matches("Digit");
+            out.push_str(match key {
+                "Space" => "Space",
+                "Semicolon" => ";",
+                k => k,
+            });
+            out
+        }
+        let c = &self.config;
+        let mut out: Vec<(String, String)> = vec![(caps(&c.hotkey), "Main launcher".to_string())];
+        for (on, hk, owner) in [
+            (c.notes_hotkey_enabled, &c.notes_hotkey, "Notes"),
+            (c.ai_hotkey_enabled, &c.ai_hotkey, "Agent Chat"),
+            (c.logs_hotkey_enabled, &c.logs_hotkey, "Logs"),
+            (c.dictation_hotkey_enabled, &c.dictation_hotkey, "Dictation"),
+        ] {
+            if on != Some(false) {
+                if let Some(hk) = hk {
+                    out.push((caps(hk), owner.to_string()));
+                }
+            }
+        }
+        for r in crate::hotkey_health::snapshot().into_iter().filter(|r| r.registered()) {
+            if !out.iter().any(|(_, owner)| *owner == r.label) {
+                out.push((r.shortcut, r.label));
+            }
+        }
+        for script in self.scripts.iter() {
+            if let Some(keys) = script.shortcut.as_deref().filter(|k| !k.trim().is_empty()) {
+                if !out.iter().any(|(k, _)| k == keys) {
+                    out.push((keys.to_string(), script.name.clone()));
+                }
+            }
+        }
+        out
     }
 }
 
