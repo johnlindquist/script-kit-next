@@ -96,6 +96,12 @@ pub struct ContextChip {
     pub icon: String,
 }
 
+/// A chip is one line even when its subject is a multiline selection or copied passage.
+/// This is only the visible label; the subject and its action payload keep their exact text.
+pub fn chip_label(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl SlotLine {
     pub fn new(kind: SlotKind, label: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -195,6 +201,23 @@ mod tests {
 
     fn of(kind: SlotKind) -> SlotLine {
         SlotLine::new(kind, "", "")
+    }
+
+    #[test]
+    fn multiline_chip_labels_keep_the_words_and_leave_the_subject_untouched() {
+        let subject = crate::stage::Subject {
+            kind: crate::stage::SubjectKind::Selection,
+            title: " Cedar\nApple\r\nCedar\t*pear*\u{2028}柿 ".into(),
+            ..Default::default()
+        };
+        let original = subject.clone();
+        for attached in [false, true] {
+            let chip = SubjectChip::of(&subject, attached);
+            assert_eq!(chip_label(&chip.title), "Cedar Apple Cedar *pear* 柿");
+        }
+        assert_eq!(subject, original);
+        assert_eq!(chip_label("\n\t\r\u{2029}"), "");
+        assert_eq!(chip_label("notes.md"), "notes.md");
     }
 
     #[test]

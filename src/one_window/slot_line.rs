@@ -421,8 +421,9 @@ fn chip_title(max_px: f32, title: &str) -> gpui::Div {
         .min_w(px(0.0))
         .max_w(px(max_px))
         .overflow_hidden()
+        .whitespace_nowrap()
         .text_ellipsis()
-        .child(title.to_string())
+        .child(sk_one_window::slot::chip_label(title))
 }
 
 /// The subject's icon: the front app's own icon for `app:<bundle id>`, else the app's icon for a
