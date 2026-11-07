@@ -188,6 +188,7 @@ impl DayPageView {
             last_deeplink_hover_hint: None,
             focus_handle: cx.focus_handle(),
             fragment_open_targets: Vec::new(),
+            fragment_return_hint: None,
             spine_handoff: Default::default(),
             last_autosave: None,
             last_external_poll: None,
@@ -210,6 +211,9 @@ impl DayPageView {
             opened_note_name: None,
             open_note_pinned: false,
             read_mode: false,
+            writing_only: false,
+            fragment_locked: false,
+            fragment_origin_heading: None,
         };
         view.note_switcher.set_host_policy(initial.host_policy);
         if view.session.path().is_some() {
@@ -442,8 +446,14 @@ impl DayPageView {
     }
 
     fn apply_loaded_content_to_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_loaded_content_at(None,window,cx);
+    }
+
+    fn apply_loaded_content_at(&mut self, return_offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let identity = (self.session.binding().clone(), self.session.path().cloned());
         if self.loaded_document.as_ref() != Some(&identity) {
+            self.writing_only=false;
+            self.fragment_origin_heading=if self.session.is_viewing_fragment(){let text=self.session.disk_content();script_kit_gpui::day_page::fragment_heading_range(text).and_then(|r|text.get(r)).map(str::to_owned)}else{None};
             self.document_revision = self.document_revision.saturating_add(1);
             self.loaded_document = Some(identity);
         }
@@ -453,18 +463,21 @@ impl DayPageView {
         let content = self.adopt_clipboard_shelf_from(&full);
         self.reset_day_page_spine_handoff_state(true, true);
         self.kit_resource_preview = None;
-        self.read_mode = false;
+        self.fragment_locked = self.session.fragment_edit_locked().unwrap_or(true);
+        self.read_mode = self.fragment_locked;
+        self.editor_state.update(cx,|s,cx|s.set_readonly(self.fragment_locked,cx));
         self.refresh_fragment_open_targets(&content);
         self.spine_handoff.sync_with_markdown_references(&content);
         // Loads are not typing: pre-set the length so the Change event this
         // emits cannot read as growth and auto-swap to the main menu.
         self.last_editor_content_len = content.len();
+        let anchor=return_offset.filter(|&n|content.is_char_boundary(n));
         self.notes_editor.update(cx, |editor, cx| {
             editor.load_value_with_cursor_at_end(content, window, cx);
+            if let Some(offset)=anchor { editor.input_state().update(cx, |state,cx| state.set_selection_focused(offset,offset,window,cx)); }
         });
         self.sync_footer(window, cx);
-        self.defer_editor_bottom_scroll(window, cx);
-        self.schedule_editor_bottom_scroll_retries(cx);
+        if anchor.is_none(){self.defer_editor_bottom_scroll(window, cx);self.schedule_editor_bottom_scroll_retries(cx);}
     }
 
     fn refresh_fragment_open_targets(&mut self, content: &str) {
@@ -493,24 +506,20 @@ impl DayPageView {
             return;
         };
         let now = self.now();
+        use sha2::Digest as _;
+        let origin: [u8;32] = sha2::Sha256::digest(self.notes_editor.read(cx).content(cx).as_bytes()).into();
         if let Err(error) = self.session.bind_fragment(fragment_path, now) {
             tracing::error!(error = %error, "Failed to open fragment from day page");
             return;
         }
+        self.fragment_return_hint=Some((index,origin));
         self.apply_loaded_content_to_editor(window, cx);
         self.focus_editor(window, cx);
         cx.notify();
     }
 
     pub fn return_to_day_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.now();
-        if let Err(error) = self.session.return_to_day(now) {
-            tracing::error!(error = %error, "Failed to return to day page from fragment");
-            return;
-        }
-        self.apply_loaded_content_to_editor(window, cx);
-        self.focus_editor(window, cx);
-        cx.notify();
+        if let Err(error)=self.rejoin_parent_day(false,window,cx) {crate::line_notice::say(cx,crate::line_notice::FAILED,format!("Couldn't return to the day: {error}"));}
     }
 
     fn on_editor_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -938,6 +947,8 @@ impl DayPageView {
                 &self.session.path().map(|path| path.display().to_string()).unwrap_or_else(|| "unbound".to_string())
             ),
             "readMode": self.read_mode,
+            "fragmentEditingLocked": self.fragment_locked,
+            "writingOnly": self.writing_only,
             "mode": if self.kit_resource_preview.is_some() {
                 "kitResourcePreview"
             } else if self.read_mode {
@@ -997,13 +1008,14 @@ impl DayPageView {
         self.focus_editor_at_end(window, cx);
         self.defer_editor_bottom_scroll(window, cx);
         self.schedule_editor_bottom_scroll_retries(cx);
+        let revision=self.document_revision;let selection=self.notes_editor.read(cx).selection(cx);
         let day_page = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
             let Some(day_page) = day_page.upgrade() else {
                 return;
             };
             day_page.update(cx, |view, cx| {
-                view.focus_editor_at_end(window, cx);
+                if view.document_revision==revision && view.notes_editor.read(cx).selection(cx)==selection {view.focus_editor_at_end(window, cx);}
             });
         });
     }
@@ -1046,24 +1058,22 @@ impl DayPageView {
     }
 
     fn defer_editor_bottom_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revision=self.document_revision;let selection=self.notes_editor.read(cx).selection(cx);
         let day_page = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
             let Some(day_page) = day_page.upgrade() else {
                 return;
             };
             day_page.update(cx, |view, cx| {
-                view.notes_editor.update(cx, |editor, cx| {
-                    editor.scroll_to_bottom(cx);
-                });
+                if view.document_revision!=revision || view.notes_editor.read(cx).selection(cx)!=selection {return;}
+                view.notes_editor.update(cx, |editor, cx| { editor.scroll_to_bottom(cx); });
                 let day_page = cx.entity().downgrade();
                 window.defer(cx, move |_window, cx| {
                     let Some(day_page) = day_page.upgrade() else {
                         return;
                     };
                     day_page.update(cx, |view, cx| {
-                        view.notes_editor.update(cx, |editor, cx| {
-                            editor.scroll_to_bottom(cx);
-                        });
+                        if view.document_revision==revision && view.notes_editor.read(cx).selection(cx)==selection { view.notes_editor.update(cx, |editor,cx|editor.scroll_to_bottom(cx)); }
                     });
                 });
             });
@@ -1107,6 +1117,7 @@ impl DayPageView {
     }
 
     pub fn set_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fragment_locked { return; }
         self.kit_resource_preview = None;
         self.read_mode = false;
         self.notes_editor.update(cx, |editor, cx| {
@@ -1299,11 +1310,11 @@ impl DayPageView {
 
         self.notes_editor
             .read(cx)
-            .render_preview(&content, on_toggle_task, cx.theme())
+            .render_preview(&content, (!self.fragment_locked).then_some(on_toggle_task), cx.theme())
     }
 
     pub(crate) fn toggle_read_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kit_resource_preview.is_some() {
+        if self.fragment_locked || self.kit_resource_preview.is_some() {
             return;
         }
         self.read_mode = !self.read_mode;
@@ -1322,7 +1333,7 @@ impl DayPageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.kit_resource_preview.is_some() {
+        if self.fragment_locked || self.kit_resource_preview.is_some() {
             return false;
         }
         let toggled = self.notes_editor.update(cx, |editor, cx| {
@@ -1676,7 +1687,7 @@ impl DayPageView {
                     mime_type = %preview.mime_type,
                     truncated = preview.truncated,
                 );
-                self.read_mode = false;
+                self.read_mode = self.fragment_locked;
                 self.kit_resource_preview = Some(DayPageKitResourcePreviewState::from_preview(
                     preview,
                     allow_agent_chat_action,

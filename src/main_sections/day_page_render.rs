@@ -39,7 +39,7 @@ impl Render for DayPageView {
             crate::components::main_view_chrome::main_view_header_metrics(menu_def, None)
                 .header_height;
         let footer_height = crate::footer_popup::main_window_footer_reservation_height();
-        let shelf_count = if self.kit_resource_preview.is_none() {
+        let shelf_count = if !self.writing_only && self.kit_resource_preview.is_none() {
             self.clipboard_shelf.len()
         } else {
             0
@@ -102,7 +102,7 @@ impl Render for DayPageView {
                 .bound_date()
                 .is_some_and(|date| date != local_today);
 
-        let back_bar = if viewing_fragment {
+        let back_bar = if self.writing_only { None } else if viewing_fragment {
             let label = match self.session.binding() {
                 DayPageBinding::Fragment {
                     return_day_date, ..
@@ -144,7 +144,7 @@ impl Render for DayPageView {
 
         let heading = self
             .heading(cx)
-            .filter(|_| self.kit_resource_preview.is_none())
+            .filter(|_| !self.writing_only && self.kit_resource_preview.is_none())
             .map(|heading| {
                 let chrome = crate::theme::AppChromeColors::from_theme(&theme);
                 div()
@@ -186,8 +186,7 @@ impl Render for DayPageView {
                 .into_any_element()
         };
 
-        let clipboard_shelf = self
-            .render_clipboard_shelf(layout_budget.shelf_list_height, cx)
+        let clipboard_shelf = (!self.writing_only).then(|| self.render_clipboard_shelf(layout_budget.shelf_list_height, cx)).flatten()
             .map(|shelf| self.notes_editor.read(cx).render_content_accessory(shelf));
 
         let editor_body = div()

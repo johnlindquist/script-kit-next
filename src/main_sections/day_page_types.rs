@@ -152,6 +152,8 @@ pub struct DayPageView {
     pub(crate) focus_handle: FocusHandle,
     /// Resolved fragment paths aligned with parsed fragment reference indices.
     pub(crate) fragment_open_targets: Vec<PathBuf>,
+    /// Ordinal is applicable only to the exact day text from which the link was opened.
+    pub(crate) fragment_return_hint: Option<(usize, [u8; 32])>,
     pub(crate) spine_handoff: DayPageSpineHandoffState,
     /// Last debounced autosave write (Notes-parity SAVE_DEBOUNCE_MS throttle).
     pub(crate) last_autosave: Option<std::time::Instant>,
@@ -181,6 +183,10 @@ pub struct DayPageView {
     /// True when Day Page content is rendered through the shared Notes
     /// Markdown preview renderer instead of the editable Notes editor input.
     pub(crate) read_mode: bool,
+    /// Presentation of this open Day; never changes the kept shelf or document bytes.
+    pub(crate) writing_only: bool,
+    pub(crate) fragment_locked: bool,
+    fragment_origin_heading: Option<String>,
     /// Last Day Page → Agent Chat handoff receipt exposed to automation.
     /// Redacted: carries scope/count/hash metadata only, never raw markdown.
     pub(crate) last_agent_chat_handoff_receipt: Option<serde_json::Value>,

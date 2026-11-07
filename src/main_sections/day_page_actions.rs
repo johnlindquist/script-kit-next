@@ -234,6 +234,8 @@ pub(crate) fn day_page_host_actions_section(
         );
     }
 
+    actions.extend(view.bound_document_actions(cx));
+    if view.fragment_locked { return actions; }
     if !viewing_fragment {
         actions.extend(day_page_note_actions(view));
     }
@@ -277,6 +279,15 @@ pub(crate) fn day_page_host_actions_section(
                 )
                 .with_section("Kept Clipboard Entries"),
             );
+            if !viewing_fragment && !view.read_mode {
+                actions.push(
+                    Action::new(
+                        format!("day_page:clipboard_task:{}", entry.item.entry_id),
+                        format!("Add Task from Kept Entry · {}", entry.item.timestamp),
+                        Some(entry.preview.clone()), ActionCategory::ScriptContext,
+                    ).with_section("Kept Clipboard Entries"),
+                );
+            }
         }
     }
 
@@ -852,6 +863,7 @@ impl DayPageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.fragment_locked { return false; }
         let Some(action) =
             crate::components::notes_editor::notes_editor_toolbar_action_by_id(toolbar_id)
         else {
@@ -878,6 +890,42 @@ impl ScriptListApp {
             return false;
         };
         let entity = entity.clone();
+        if action_id.starts_with("day_page:work:") {
+            match entity.update(cx,|p,cx|p.run_bound_document_action(action_id,window,cx)){Ok(message)=>self.notice_done(message,cx),Err(e)=>self.notice_failed(format!("Couldn't change the document: {e}"),cx)}
+            return true;
+        }
+        if entity.read(cx).fragment_locked && action_id.starts_with("day_page:") && action_id!="day_page:back_to_today" {self.notice_failed("Fragment is locked for reading: editing is disabled",cx);return true;}
+        if let Some(entry_id) = action_id.strip_prefix("day_page:clipboard_task:") {
+            let inserted = entity.update(cx, |view, cx| {
+                if view.read_mode || view.session.is_viewing_fragment() || view.kit_resource_preview.is_some() ||
+                    !view.clipboard_shelf.iter().any(|entry| entry.item.entry_id == entry_id) {
+                    return None;
+                }
+                // Bind to the chosen reference, never the raw clip. An existing *open* task
+                // is enough; a completed task does not prevent a future follow-up.
+                let uri = crate::clipboard_history::entry_resource_uri(entry_id);
+                let task = format!("- [ ] Follow up on [kept clipping]({uri})");
+                let added = view.notes_editor.update(cx, |editor, cx| {
+                    editor.input_state().update(cx, |state, cx| {
+                        let value = state.value();
+                        if value.lines().any(|line| line == task) { return false; }
+                        let at = value.len();
+                        let prefix = if value.is_empty() || value.ends_with('\n') { "" } else { "\n" };
+                        state.set_selection_focused(at, at, window, cx);
+                        state.replace(format!("{prefix}{task}\n"), window, cx);
+                        true
+                    })
+                });
+                if added { cx.notify(); }
+                Some(added)
+            });
+            match inserted {
+                Some(true) => {}
+                Some(false) => self.notice_done("This clipping already has an open follow-up", cx),
+                None => self.notice_failed("This kept entry is no longer available here", cx),
+            }
+            return true;
+        }
         if let Some(entry_id) = action_id.strip_prefix("day_page:clipboard_open:") {
             entity.update(cx, |view, cx| {
                 view.open_clipboard_shelf_entry(entry_id, window, cx)

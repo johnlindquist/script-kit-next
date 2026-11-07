@@ -18,6 +18,7 @@ impl DayPageView {
             crate::components::notes_editor::NotesEditorSurfaceStyle::from_theme(&app_state.theme);
         editor.role = Some("day_page_editor".to_string());
         editor.kind = Some("editor_selection".to_string());
+        if self.fragment_locked {editor.selectable=Some(false);editor.action_disabled=Some("fragment_editing_locked".into());editor.focused=Some(false);}
         editor.source = Some(format!("{}:{}", selection.start, selection.end));
         editor.source_name = Some(content.len().to_string());
         editor.style = Some(protocol::ElementStyleInfo {
@@ -55,7 +56,7 @@ impl DayPageView {
             text_plane,
         ];
 
-        if !self.clipboard_shelf.is_empty() && self.kit_resource_preview.is_none() {
+        if !self.writing_only && !self.clipboard_shelf.is_empty() && self.kit_resource_preview.is_none() {
             let count = self.clipboard_shelf.len();
             let mut shelf = protocol::ElementInfo::panel("day-page-clipboard-shelf");
             shelf.text = Some(format!(

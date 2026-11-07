@@ -346,6 +346,12 @@ impl DayPageDocumentSession {
         Ok(content)
     }
 
+    pub fn fragment_parent_text(&self) -> Result<String> {
+        let DayPageBinding::Fragment { return_day_path, .. } = &self.binding else { anyhow::bail!("not a bound fragment"); };
+        if let Some(p)=crate::runtime_policy::owned_evaluation(){p.require_owned_path(return_day_path)?;}
+        io::read_private_document(return_day_path)
+    }
+
     /// Return from an inline fragment view back to the bound day page.
     pub fn return_to_day(&mut self, now: DateTime<Utc>) -> Result<String> {
         let (return_day_path, return_day_date) = match &self.binding {
@@ -401,6 +407,8 @@ impl DayPageDocumentSession {
             return Ok(());
         }
 
+        // Lock toggles and saves reserve the same private writer across app instances.
+        let _fragment_write = self.reserve_fragment_save()?;
         let note_binding_id = match &self.binding {
             DayPageBinding::Note { note_id, .. } => Some(note_id.clone()),
             _ => None,

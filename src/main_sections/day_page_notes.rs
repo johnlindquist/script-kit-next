@@ -408,6 +408,17 @@ impl DayPageView {
             self.clear_ghost(cx);
             return;
         }
+        if self.writing_only {
+            self.writing_only = false;
+            self.sync_footer(window, cx);
+            crate::line_notice::say(
+                cx,
+                crate::line_notice::DONE,
+                "Notebook controls restored",
+            );
+            cx.notify();
+            return;
+        }
         if self.session.is_viewing_fragment() {
             self.return_to_day_page(window, cx);
             return;

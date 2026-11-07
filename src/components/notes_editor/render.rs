@@ -29,7 +29,7 @@ impl NotesEditor {
     pub fn render_preview(
         &self,
         content: &str,
-        on_toggle_task: markdown::TaskToggleHandler,
+        on_toggle_task: Option<markdown::TaskToggleHandler>,
         theme: &Theme,
     ) -> AnyElement {
         let layout = self.layout;
@@ -44,11 +44,10 @@ impl NotesEditor {
             .vertical_scrollbar(&self.preview_scroll_handle)
             .px(px(layout.padding_x))
             .py(px(layout.padding_y))
-            .child(markdown::render_markdown_preview_interactive(
-                content,
-                theme,
-                on_toggle_task,
-            ))
+            .child(match on_toggle_task {
+                Some(handler) => markdown::render_markdown_preview_interactive(content, theme, handler).into_any_element(),
+                None => markdown::render_markdown_preview(content, theme).into_any_element(),
+            })
             .into_any_element()
     }
 
