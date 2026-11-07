@@ -8,6 +8,8 @@ Migrated from the retired imps/ fleet (codex-imps runtime) on 2026-07-04.
 
 ## App-independent domain ownership
 
+- `crates/sk-one-window/src/{display,display_code,play}.rs` own local display recognition, bounded data, timer/game state and tree structure without GPUI. `src/components/display_preview.rs` renders them with shared theme values; tree-connector spacing belongs inside the subtree, not on its joining bar.
+
 - `crates/sk-personal` owns versioned changes, requests, recovery and the local authoring API. `crates/sk-one-window/src/personal.rs` and `window/subject_tabs.rs` own native roles, action order and dispatch; `src/one_window/personal_rules.rs` is the app adapter.
 - `crates/sk-one-window/src/font_preference{.rs,/change.rs}` owns the offline font reading and guarded setting change. The main-window host and MCP settings helper are adapters; the `personal_settings` domain test runs the real helper without linking GPUI.
 - `crates/sk-color/src/alpha.rs` owns authored alpha bytes, normalized opacity

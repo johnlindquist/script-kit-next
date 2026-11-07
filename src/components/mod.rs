@@ -24,6 +24,7 @@
 //! - **Theme integration**: Use `from_theme()` or `from_design()` for colors
 
 pub mod ai_recovery;
+pub mod display_preview;
 pub(crate) mod braille_loading;
 pub(crate) mod builtin_leading_separator;
 pub mod button;
