@@ -531,11 +531,7 @@ impl Render for ChatPrompt {
             // `set_follow_tail(has_turns && !user_has_scrolled_up)` below keeps
             // the ListState in sync with the flag, so this is the same answer
             // asked of the component that actually owns it.
-            let show_scroll_to_latest =
-                crate::components::list_scroll_affordance::should_show_jump_to_latest(
-                    has_turns,
-                    self.turns_list_state.is_following_tail(),
-                );
+            let show_scroll_to_latest = self.show_jump_to_latest();
             let turns_list = list(self.turns_list_state.clone(), move |ix, _window, cx| {
                 entity.update(cx, |this, cx| {
                     if let Some(turn) = turns_snapshot.get(ix) {
@@ -616,6 +612,7 @@ impl Render for ChatPrompt {
                             .child(
                                 div()
                                     .id("chat-scroll-to-latest-button")
+                                    .debug_selector(|| "chat-scroll-to-latest-button".to_string())
                                     .px(px(10.0))
                                     .py(px(5.0))
                                     .rounded_full()

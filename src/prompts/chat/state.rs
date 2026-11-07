@@ -170,6 +170,13 @@ impl ChatPrompt {
         cx.notify();
     }
 
+    pub(crate) fn show_jump_to_latest(&self) -> bool {
+        crate::components::list_scroll_affordance::should_show_jump_to_latest(
+            self.turns_list_state.max_offset_for_scrollbar().y > px(0.),
+            self.turns_list_state.is_following_tail(),
+        )
+    }
+
     pub(crate) fn transcript_geometry_snapshot(&self) -> serde_json::Value {
         let mut turns = build_conversation_turns(&self.messages, &self.image_render_cache);
         if self.is_streaming()

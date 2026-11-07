@@ -31,11 +31,13 @@ impl ScriptListApp {
             })
             .collect();
         let command_status_count = usize::from(chat_prompt.command_status_text().is_some());
+        let show_jump_to_latest = chat_prompt.show_jump_to_latest();
         let total_count = chat_prompt.messages.len()
             + 3
             + command_elements.len()
             + copyable_message_indices.len()
-            + command_status_count;
+            + command_status_count
+            + usize::from(show_jump_to_latest);
         let mut elements = Vec::with_capacity(limit.min(total_count));
 
         Self::push_limited_element(
@@ -70,6 +72,12 @@ impl ScriptListApp {
         );
         for command in command_elements {
             Self::push_limited_element(&mut elements, limit, command);
+        }
+        if show_jump_to_latest {
+            let mut jump = protocol::ElementInfo::button(0, "Jump to latest");
+            jump.semantic_id = "chat-scroll-to-latest-button".to_string();
+            jump.index = None;
+            Self::push_limited_element(&mut elements, limit, jump);
         }
         if let Some(status) = chat_prompt.command_status_text() {
             Self::push_limited_element(
