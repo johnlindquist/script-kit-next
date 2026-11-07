@@ -665,6 +665,10 @@ pub enum DesignCommand {
     CaptureFrame {
         target: super::AutomationWindowTarget,
         include_image: bool,
+        /// Stream a PNG to the evaluator's private recording directory instead
+        /// of spending one of the eight inline image-response slots.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_image: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scheduled: Option<ScheduledFrameRequirement>,
         #[serde(

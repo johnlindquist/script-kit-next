@@ -230,7 +230,7 @@ export type DesignCommand =
   | { operation: "bootstrap"; launchNonce: string; policySha256: string }
   | { operation: "catalog" }
   | { operation: "mount"; fixtureId: string; parent?: AutomationInstance }
-  | { operation: "captureFrame"; target: AutomationInstance; includeImage: boolean; scheduled?: ScheduledCapture; frameCursor?: OwnedFrameCursor }
+  | { operation: "captureFrame"; target: AutomationInstance; includeImage: boolean; recordImage?: true; scheduled?: ScheduledCapture; frameCursor?: OwnedFrameCursor }
   | { operation: "acknowledgeFrames"; target: AutomationInstance; expected: AutomationTargetSnapshot; cursor: OwnedFrameCursor }
   | { operation: "applyTheme"; expectedRevision: number; edits: readonly LiveThemeEdit[] }
   | { operation: "revertTheme"; expectedRevision: number }
@@ -244,6 +244,7 @@ export interface OwnedFrameCapture {
   operation: "captureFrame"; ok: true; frame: CompletedFrameIdentity; snapshot: RenderCapture;
   state: Json; elements: Json; layout: Json; phaseDurationsMs: Readonly<Record<string, number>>; frameEvidence?: Json;
   frameHistoryBundle?: { version: 1; captureFrameCount: number; stateFrameCount: number };
+  recording?: { version: 1; file: string; sequence: number; bytes: number; sha256: string; totalBytes: number; maxFrames: 512; maxBytes: 134217728 };
 }
 export type DesignResult =
   | { operation: "bootstrap"; ok: true; identity: OwnedRuntimeIdentity; launchNonce: string; policySha256: string;
@@ -252,6 +253,7 @@ export type DesignResult =
       operations: readonly string[]; safetyProbes: readonly NativeSafetyProbe[]; settings: Readonly<Record<string, unknown>>; runtimeQualified: boolean;
       searchFixtures?: { fixtureId: string; version: number; scenarios: readonly { id: string }[]; providers: readonly string[] };
       responseEncoding?: typeof OWNED_RESPONSE_CODEC;
+      recordedFrames?: { version: 1; maxFrames: 512; maxBytes: 134217728; directory: "recorded-frames" };
       fileSearchStreamWait?: typeof FILE_SEARCH_STREAM_WAIT;
       fileSearchPreviewWait?: typeof FILE_SEARCH_PREVIEW_WAIT;
       frameCursor?: { version: 1; operation: "getState"; captureFrame?: true;
@@ -281,7 +283,7 @@ export interface RenderCapture {
   readonly status: "captured" | "unsupported" | "targetNotFound" | "blankImageRejected" | "captureFailed";
   readonly frameIdentity: CompletedFrameIdentity;
   readonly correlationId?: string;
-  readonly capture?: { width: number; height: number; hiDpi: boolean; pngBase64?: string; sha256?: string };
+  readonly capture?: { width: number; height: number; hiDpi: boolean; pngBase64?: string; sha256?: string; byteLength?: number };
   readonly limitation: string;
   readonly phaseDurationsMs?: Readonly<Record<string, number>>;
   readonly pixelProbes?: readonly PixelProbeResult[];
@@ -553,6 +555,8 @@ export class OwnedEvaluationClient {
   private closePromise?: Promise<OwnedCleanup>;
   private frames = 0;
   private images = 0;
+  private recordedFrames = 0;
+  private recordedBytes = 0;
   lastFramePhaseDurationsMs: Readonly<Record<string, number>> = {};
   private constructor(readonly driver: Driver) {}
 
@@ -745,7 +749,9 @@ export class OwnedEvaluationClient {
     this.mounted.set(`${target.id}:${target.generation}`, frame.target);
     return frame;
   }
-  async captureFrame(target: AutomationInstance, includeImage = true, scheduled?: ScheduledCapture, frameCursor?: OwnedFrameCursor): Promise<OwnedFrameCapture> {
+  async captureFrame(target: AutomationInstance, includeImage = true, scheduled?: ScheduledCapture, frameCursor?: OwnedFrameCursor, recordImage = false): Promise<OwnedFrameCapture> {
+    if (recordImage && includeImage) throw new EvaluationContractError("invalid_recorded_frame_request");
+    if (recordImage && this.recordedFrames >= 512) throw new EvaluationContractError("recorded_frame_budget_exhausted");
     const cursor = frameCursor === undefined ? undefined : validateFrameCursor(frameCursor);
     if (++this.frames > OWNED_EVALUATION_LIMITS.maxFrames) throw new EvaluationContractError("frame_budget_exhausted");
     if (includeImage && this.images >= OWNED_EVALUATION_LIMITS.maxRetainedImages) throw new EvaluationContractError("retained_image_budget_exhausted");
@@ -755,7 +761,7 @@ export class OwnedEvaluationClient {
         !Number.isSafeInteger(scheduled.afterFrameGeneration) || scheduled.afterFrameGeneration < 0 ||
         !Number.isSafeInteger(scheduled.afterNotificationEpoch) || scheduled.afterNotificationEpoch < 0))
       throw new EvaluationContractError("invalid_scheduled_capture_expectation");
-    const result = await this.design({ operation: "captureFrame", target, includeImage, ...(scheduled ? { scheduled } : {}), ...(cursor ? { frameCursor: cursor } : {}) });
+    const result = await this.design({ operation: "captureFrame", target, includeImage, ...(recordImage ? { recordImage: true as const } : {}), ...(scheduled ? { scheduled } : {}), ...(cursor ? { frameCursor: cursor } : {}) });
     if (result.operation !== "captureFrame" || !result.ok) throw new EvaluationContractError("capture_frame_result_required");
     restoreSearchMetadataRefs(result.frameEvidence, cursor !== undefined);
     restoreSearchMetadataRefs(result.state?.frameEvidence, cursor !== undefined);
@@ -796,10 +802,26 @@ export class OwnedEvaluationClient {
       if (result.state.frameEvidence.latestFrameGeneration !== result.frame.target.frameGeneration)
         throw new EvaluationContractError("frame_cursor_response_mismatch");
     }
+    if (recordImage) {
+      const r = result.recording, c = result.snapshot.capture;
+      if (!r || r.version !== 1 || r.sequence !== this.recordedFrames + 1 || r.maxFrames !== 512 || r.maxBytes !== 134217728 ||
+          r.file !== `recorded-frames/frame-${String(r.sequence).padStart(4, "0")}.png` ||
+          !Number.isSafeInteger(r.bytes) || r.bytes < 1 || r.bytes > OWNED_EVALUATION_LIMITS.maxPngBytes ||
+          r.bytes !== c?.byteLength || !/^[a-f0-9]{64}$/.test(r.sha256) || r.sha256 !== c.sha256 ||
+          r.totalBytes !== this.recordedBytes + r.bytes || r.totalBytes > r.maxBytes || c.pngBase64 !== undefined)
+        throw new EvaluationContractError("recorded_frame_receipt_mismatch");
+      this.recordedFrames = r.sequence;
+      this.recordedBytes = r.totalBytes;
+    } else if (result.recording !== undefined) throw new EvaluationContractError("unexpected_recorded_frame");
     this.mounted.set(`${target.id}:${target.generation}`, result.frame.target);
     this.lastFramePhaseDurationsMs = result.phaseDurationsMs;
     if (includeImage) this.images += 1;
     return result;
+  }
+  /** Consecutive PNGs stay in this owned runtime's private directory. Callers
+   * verify bytes and preserve their recording before closing/removing scratch. */
+  recordFrame(target: AutomationInstance): Promise<OwnedFrameCapture> {
+    return this.captureFrame(target, false, undefined, undefined, true);
   }
   async acknowledgeFrames(target: AutomationInstance, expected: AutomationTargetSnapshot, frameCursor: OwnedFrameCursor): Promise<OwnedFrameAcknowledgement> {
     const cursor = validateFrameCursor(frameCursor);

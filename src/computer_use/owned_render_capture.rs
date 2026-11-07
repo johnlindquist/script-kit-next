@@ -115,6 +115,81 @@ struct CompletedFrames {
     #[cfg(any(test, feature = "owned-ui-evaluation"))]
     published_frames: u32,
     returned_images: u32,
+    #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
+    recording: RecordingBudget,
+}
+
+#[cfg(any(test, feature = "owned-ui-evaluation"))]
+const MAX_RECORDED_FRAMES: u32 = 512;
+#[cfg(any(test, feature = "owned-ui-evaluation"))]
+const MAX_RECORDED_BYTES: usize = 128 * 1024 * 1024;
+
+#[cfg(any(test, feature = "owned-ui-evaluation"))]
+#[derive(Default)]
+struct RecordingBudget {
+    frames: u32,
+    bytes: usize,
+}
+
+#[cfg(any(test, feature = "owned-ui-evaluation"))]
+impl RecordingBudget {
+    fn admit(&self, bytes: usize) -> Result<()> {
+        ensure!(self.frames < MAX_RECORDED_FRAMES, "recorded_frame_budget_exhausted");
+        ensure!(
+            bytes > 0 && self.bytes.checked_add(bytes).is_some_and(|total| total <= MAX_RECORDED_BYTES),
+            "recorded_byte_budget_exhausted"
+        );
+        Ok(())
+    }
+}
+
+/// Keep consecutive native render readbacks in the existing owned scratch
+/// directory. No arbitrary output path, desktop capture, or inline-image credit
+/// is granted. The session's frame/request/lifetime limits still apply.
+#[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
+pub(crate) fn record_owned_frame(
+    identity: &CompletedFrameIdentity,
+    root: &std::path::Path,
+    cx: &mut App,
+) -> Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    validate_process(identity)?;
+    let policy = crate::runtime_policy::owned_evaluation().context("owned_policy_missing")?;
+    policy.require_owned_path(root)?;
+    let retained = COMPLETED_FRAMES.with(|store| {
+        let store = store.borrow();
+        store.recording.admit(1)?;
+        store.frames.get(&identity.target.window_id).cloned().context("completed_frame_required")
+    })?;
+    ensure!(retained.frame.identity == *identity, "capture_frame_identity_stale");
+    validate_retained_frame(&retained, cx)?;
+    ensure!(!retained.audit.is_blank_like(), "blank_image_rejected");
+    let encoded = crate::platform::encode_screenshot_png(
+        &retained.frame.image,
+        retained.audit.clone(),
+        OWNED_EVALUATION_LIMITS.max_png_bytes as usize,
+    ).map_err(|error| anyhow::anyhow!("recorded_frame_encode_failed: {error:?}"))?;
+    let directory = root.join("recorded-frames");
+    policy.require_owned_path(&directory)?;
+    let bytes = encoded.png_data.len();
+    COMPLETED_FRAMES.with(|store| {
+        let mut store = store.borrow_mut();
+        store.recording.admit(bytes)?;
+        let sequence = store.recording.frames + 1;
+        let path = crate::atomic_file::write_private_unique_named_file(
+            &directory, &format!("frame-{sequence:04}"), "png", &encoded.png_data,
+        )?;
+        store.recording.frames = sequence;
+        store.recording.bytes += bytes;
+        Ok(serde_json::json!({
+            "version": 1,
+            "file": format!("recorded-frames/{}", path.file_name().context("recorded_frame_filename_missing")?.to_string_lossy()),
+            "sequence": sequence, "bytes": bytes,
+            "sha256": format!("{:x}", Sha256::digest(&encoded.png_data)),
+            "totalBytes": store.recording.bytes,
+            "maxFrames": MAX_RECORDED_FRAMES, "maxBytes": MAX_RECORDED_BYTES,
+        }))
+    })
 }
 
 thread_local! {
@@ -725,6 +800,21 @@ pub(super) fn capture(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recording_refuses_frame_and_byte_exhaustion_without_adding_image_credit() {
+        use super::{RecordingBudget, MAX_RECORDED_BYTES, MAX_RECORDED_FRAMES};
+        let empty = RecordingBudget::default();
+        assert!(empty.admit(0).is_err());
+        assert!(empty.admit(MAX_RECORDED_BYTES).is_ok());
+        assert!(empty.admit(MAX_RECORDED_BYTES + 1).is_err());
+        let full = RecordingBudget { frames: MAX_RECORDED_FRAMES, bytes: 1 };
+        assert!(full.admit(1).is_err());
+        let last = RecordingBudget { frames: MAX_RECORDED_FRAMES - 1, bytes: MAX_RECORDED_BYTES - 1 };
+        assert!(last.admit(1).is_ok());
+        assert!(last.admit(2).is_err());
+        assert!(last.admit(usize::MAX).is_err());
+        assert_eq!(super::OWNED_EVALUATION_LIMITS.max_retained_images, 8);
+    }
     use super::*;
 
     fn frame() -> OwnedCompletedRenderFrame {

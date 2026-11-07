@@ -997,9 +997,14 @@ impl Evaluator {
         request_id: &str,
         target: &AutomationWindowTarget,
         include_image: bool,
+        record_image: Option<bool>,
         scheduled: Option<crate::protocol::ScheduledFrameRequirement>,
         frame_cursor: Option<crate::protocol::OwnedFrameCursor>,
     ) -> Result<Value> {
+        ensure!(
+            record_image.is_none() || (record_image == Some(true) && !include_image),
+            "invalid_recorded_frame_request"
+        );
         if let Some(cursor) = frame_cursor {
             self.validate_frame_cursor(target, cursor)?;
         }
@@ -1058,6 +1063,15 @@ impl Evaluator {
         let snapshot =
             capture_render_window_on_gpui_thread(&request, &mut self.cx.app.borrow_mut())
                 .map_err(|error| anyhow::anyhow!(error.error_code()))?;
+        let recording = if record_image == Some(true) {
+            Some(crate::computer_use::owned_render_capture::record_owned_frame(
+                &frame,
+                &self.bootstrap.root,
+                &mut self.cx.app.borrow_mut(),
+            )?)
+        } else {
+            None
+        };
         phases.extend(
             snapshot
                 .phase_durations_ms
@@ -1085,6 +1099,9 @@ impl Evaluator {
         }
         let mut result = json!({"operation":"captureFrame","ok":true,"frame":frame,
             "snapshot":snapshot,"state":state,"elements":elements,"layout":layout,"phaseDurationsMs":phases,"frameEvidence":frame_evidence});
+        if let Some(recording) = recording {
+            result["recording"] = recording;
+        }
         if let Some(bundle) = bundle {
             result["frameHistoryBundle"] = bundle;
         }
@@ -1166,6 +1183,7 @@ impl Evaluator {
                     "frameCursor":{"version":1,"operation":"getState","captureFrame":true,
                         "captureHistoryBundle":{"version":1,"requiresFrameCursor":true,"pageScope":"captureBundle","decodedScope":"complete"},
                         "searchMetadataRef":{"version":1,"paintBindingIndex":true}},
+                    "recordedFrames":{"version":1,"maxFrames":512,"maxBytes":134217728,"directory":"recorded-frames"},
                     "frameAcknowledgement":{"version":1,"operation":"acknowledgeFrames",
                         "retainsCursorFrame":true,"readCursorsArePassive":true,"draws":false},
                     "searchProviderWait":{"version":1,"conditionType":"searchProvider","sources":super::search_fixtures::PROVIDERS,
@@ -1184,9 +1202,10 @@ impl Evaluator {
             DesignCommand::CaptureFrame {
                 target,
                 include_image,
+                record_image,
                 scheduled,
                 frame_cursor,
-            } => self.capture_frame(request_id, &target, include_image, scheduled, frame_cursor),
+            } => self.capture_frame(request_id, &target, include_image, record_image, scheduled, frame_cursor),
             DesignCommand::AcknowledgeFrames {
                 target,
                 expected,

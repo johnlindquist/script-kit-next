@@ -1,4 +1,5 @@
 import { deflateSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -305,6 +306,7 @@ const identity: OwnedRuntimeIdentity = { pid: 22, processStartTime: "fixture-sta
 const initial: AutomationTargetSnapshot = { windowId: "main", windowGeneration: 2, appViewVariant: "ScriptList", targetGeneration: 1, surfaceGeneration: 1, dataGeneration: 1, presentationRevision: 1, themeRevision: 1, frameGeneration: 0 };
 const capturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0l8AAAAASUVORK5CYII=";
 function clientFixture(captureBytes: Json = { pngBase64: capturePng }, alterAtomicResult: (result: Json) => void = () => {}, alterStateResult: (state: Json, command: Json) => void = () => {}) {
+  let recorded = 0;
   let current = { ...initial }; const requests: Json[] = [];
   const snapshot = (target: Json, includeImage: boolean) => ({
     status: "captured", source: "gpuiRenderReadback", scope: "liveAutomationWindowRenderReadback", correlationId: "request",
@@ -327,6 +329,14 @@ function clientFixture(captureBytes: Json = { pngBase64: capturePng }, alterAtom
           elements: { type: "elementsResult", requestId: "request:elements", targetIdentity: { ...current }, elements: [] },
           layout: { type: "layoutInfoResult", requestId: "request:layout", targetIdentity: { ...current }, info: {} },
           phaseDurationsMs: { layoutPaint: 1, gpuReadback: 2, pngEncoding: 3 } };
+        if (command.command.recordImage) {
+          const bytes = Buffer.from(capturePng, "base64");
+          const sha256 = createHash("sha256").update(bytes).digest("hex");
+          result.snapshot.capture = { ...result.snapshot.capture, byteLength: bytes.length, sha256 };
+          const sequence = ++recorded;
+          result.recording = { version: 1, file: `recorded-frames/frame-${String(sequence).padStart(4, "0")}.png`,
+            sequence, bytes: bytes.length, sha256, totalBytes: sequence * bytes.length, maxFrames: 512, maxBytes: 134217728 };
+        }
         if (command.command.scheduled) result.state.frameEvidence = { traceGeneration: 1, traceOverflow: false,
           afterFrameGeneration: command.command.scheduled.afterFrameGeneration, latestFrameGeneration: current.frameGeneration,
           completedFrames: [{ traceGeneration: 1, frame: result.frame }] };
@@ -1198,6 +1208,40 @@ test("atomic capture shares image and frame budgets with exact capture", async (
   await expect(frames.client.captureFrame(mounted, false)).rejects.toThrow("frame_budget_exhausted");
   await expect(frames.client.frame(mounted)).rejects.toThrow("frame_budget_exhausted");
   expect(frames.requests).toHaveLength(frameRequests);
+});
+test("recording admits only private file output and keeps inline capture bounded", async () => {
+  const { artifact, claim } = fixture();
+  const permit = issueOwnedEvaluationPermit(artifact, claim, ["main.script-list"]);
+  consumeOwnedEvaluationPermit(permit);
+  const command = { operation: "captureFrame", target: { type: "instance", id: "main", generation: 1 }, includeImage: false, recordImage: true };
+  expect(() => assertOwnedEvaluationCommand(permit, { type: "design", command })).not.toThrow();
+  for (const change of [{ recordImage: false }, { recordImage: "true" }, { includeImage: true }, { path: "/tmp/escape.png" }])
+    expect(() => assertOwnedEvaluationCommand(permit, { type: "design", command: { ...command, ...change } })).toThrow("invalid atomic capture command");
+  const { client, requests } = clientFixture();
+  const target = await client.mount("main.script-list");
+  for (let i = 0; i < 8; i++) await client.captureFrame(target, true);
+  for (let i = 0; i < 512; i++) expect((await client.recordFrame(target)).recording!.sequence).toBe(i + 1);
+  const before = requests.length;
+  await expect(client.recordFrame(target)).rejects.toThrow("recorded_frame_budget_exhausted");
+  await expect(client.captureFrame(target, true)).rejects.toThrow("retained_image_budget_exhausted");
+  expect(requests.length).toBe(before);
+});
+test("recording rejects path, sequence, size and hash substitution", async () => {
+  for (const corrupt of [
+    (r: Json) => { delete r.recording; },
+    (r: Json) => { r.recording.file = "../outside.png"; },
+    (r: Json) => { r.recording.sequence++; },
+    (r: Json) => { r.recording.bytes++; },
+    (r: Json) => { r.recording.sha256 = "0".repeat(64); },
+    (r: Json) => { r.recording.totalBytes++; },
+    (r: Json) => { r.recording.maxFrames++; },
+    (r: Json) => { r.snapshot.capture.pngBase64 = capturePng; },
+  ]) {
+    const { client } = clientFixture(undefined, corrupt);
+    const target = await client.mount("main.script-list");
+    await expect(client.recordFrame(target)).rejects.toThrow("recorded_frame_receipt_mismatch");
+    expect(client.targets[0]).toEqual(initial);
+  }
 });
 test("exact capture still refuses state advanced after a completed frame", async () => {
   const { client, requests, changeState } = clientFixture(); const target = await client.mount("main.script-list");

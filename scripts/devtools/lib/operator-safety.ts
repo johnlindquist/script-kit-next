@@ -162,7 +162,8 @@ export function assertOwnedEvaluationCommand(permit: OwnedEvaluationPermit, comm
       if (!target || target.type !== "instance" || typeof target.id !== "string" || !target.id ||
           !Number.isSafeInteger(target.generation) || Number(target.generation) <= 0)
         throw new NoninteractiveSafetyError(type, "exact mounted instance required");
-      if (typeof body.includeImage !== "boolean" || Object.keys(body).some(key => !["operation", "target", "includeImage", "scheduled", "frameCursor"].includes(key)))
+      if (typeof body.includeImage !== "boolean" || Object.keys(body).some(key => !["operation", "target", "includeImage", "recordImage", "scheduled", "frameCursor"].includes(key)) ||
+          (Object.hasOwn(body, "recordImage") && (body.recordImage !== true || body.includeImage)))
         throw new NoninteractiveSafetyError(type, "invalid atomic capture command");
       if (Object.hasOwn(body, "scheduled")) {
         const scheduled = object(body.scheduled);
