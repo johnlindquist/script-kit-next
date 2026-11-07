@@ -54,6 +54,13 @@ impl TemplatePrompt {
     pub(super) fn set_current_input(&mut self, index: usize) {
         self.scroll.scroll_to_item(index);
         if self.current_input != index {
+            if let (Some(input), Some(value)) = (
+                self.inputs.get(self.current_input),
+                self.values.get(self.current_input),
+            ) {
+                self.validation_errors[self.current_input] =
+                    Self::validate_input_value(input, value).err();
+            }
             self.advance_input_revision();
             self.current_input = index;
         }
@@ -315,7 +322,7 @@ impl TemplatePrompt {
 
         if Self::is_slug_field(&input.name) && !Self::is_slug_like(value) {
             return Err(format!(
-                "{} must use lowercase letters, numbers, and hyphens",
+                "{} must use lowercase letters and numbers separated by single hyphens",
                 input.label
             ));
         }
@@ -397,7 +404,11 @@ impl TemplatePrompt {
             }
             *value = text.to_string();
             if let Some(input) = self.inputs.get(index) {
-                self.validation_errors[index] = Self::validate_input_value(input, value).err();
+                // Show new errors on leaving the field or submitting, not mid-word.
+                // Once an error is visible, let the next edit clear it immediately.
+                if self.validation_errors[index].is_some() {
+                    self.validation_errors[index] = Self::validate_input_value(input, value).err();
+                }
             }
             self.advance_input_revision();
             cx.notify();
@@ -465,8 +476,10 @@ impl TemplatePrompt {
                 return false;
             }
             if let Some(input) = self.inputs.get(self.current_input) {
-                self.validation_errors[self.current_input] =
-                    Self::validate_input_value(input, value).err();
+                if self.validation_errors[self.current_input].is_some() {
+                    self.validation_errors[self.current_input] =
+                        Self::validate_input_value(input, value).err();
+                }
             }
             self.advance_input_revision();
             cx.notify();
@@ -481,8 +494,10 @@ impl TemplatePrompt {
             if !value.is_empty() {
                 value.pop();
                 if let Some(input) = self.inputs.get(self.current_input) {
-                    self.validation_errors[self.current_input] =
-                        Self::validate_input_value(input, value).err();
+                    if self.validation_errors[self.current_input].is_some() {
+                        self.validation_errors[self.current_input] =
+                            Self::validate_input_value(input, value).err();
+                    }
                 }
                 self.advance_input_revision();
                 cx.notify();
@@ -639,6 +654,73 @@ mod seeded_behavior_tests {
         assert_eq!(
             *submitted.lock(),
             vec![Some("Hello edited-fixture, ada@example.invalid".into())]
+        );
+    }
+
+    #[gpui::test]
+    fn template_defers_incomplete_slug_errors_until_leave_or_submit(cx: &mut TestAppContext) {
+        let submitted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let output = submitted.clone();
+        cx.update(crate::theme::gpui_kit_bridge::init_component_libraries);
+        let (window, prompt) = cx.update(|cx| {
+            let prompt = cx.new(|cx| {
+                TemplatePrompt::new(
+                    "template-local".into(),
+                    "{{script_name}} {{email}}".into(),
+                    cx.focus_handle(),
+                    Arc::new(move |_, value| output.lock().push(value)),
+                    Arc::new(theme::Theme::default()),
+                )
+            });
+            let window = cx
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| gpui_component::Root::new(prompt.clone(), window, cx))
+                })
+                .expect("Root-wrapped template should open");
+            (window, prompt)
+        });
+        window
+            .update(cx, |_, window, cx| {
+                prompt.read(cx).focus_handle.clone().focus(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        assert!(dispatch_template_key(cx, window, "m", Some("meadow-")));
+        prompt.read_with(cx, |prompt, _| {
+            assert_eq!(prompt.values[0], "meadow-");
+            assert!(prompt.validation_errors[0].is_none());
+        });
+        assert!(dispatch_template_key(cx, window, "tab", None));
+        prompt.read_with(cx, |prompt, _| {
+            assert_eq!(prompt.current_input, 1);
+            assert!(prompt.validation_errors[0]
+                .as_deref()
+                .unwrap()
+                .contains("separated by single hyphens"));
+        });
+        assert!(dispatch_template_key(cx, window, "shift-tab", None));
+        assert!(dispatch_template_key(cx, window, "h", Some("host")));
+        prompt.update(cx, |prompt, cx| {
+            assert!(prompt.validation_errors[0].is_none());
+            // The real field editor also replaces values, rather than appending them.
+            prompt.set_value_at(0, "meadow-", cx);
+            assert!(prompt.validation_errors[0].is_none());
+        });
+        assert!(dispatch_template_key(cx, window, "enter", None));
+        assert!(submitted.lock().is_empty());
+        prompt.read_with(cx, |prompt, _| assert!(prompt.validation_errors[0].is_some()));
+        assert!(dispatch_template_key(cx, window, "backspace", None));
+        prompt.update(cx, |prompt, cx| {
+            assert_eq!(prompt.values[0], "meadow");
+            assert!(prompt.validation_errors[0].is_none());
+            prompt.set_value_at(1, "host@example.invalid", cx);
+            assert!(prompt.validation_errors[1].is_none());
+        });
+        assert!(dispatch_template_key(cx, window, "enter", None));
+        assert_eq!(
+            *submitted.lock(),
+            vec![Some("meadow host@example.invalid".into())]
         );
     }
 

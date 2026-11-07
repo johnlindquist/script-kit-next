@@ -138,7 +138,7 @@ mod tests {
 
         let err = TemplatePrompt::validate_input_value(&input, "My Cool Script")
             .expect_err("spaces should fail slug validation for script naming");
-        assert!(err.contains("letters, numbers, and hyphens"));
+        assert!(err.contains("lowercase letters and numbers separated by single hyphens"));
 
         assert!(TemplatePrompt::validate_input_value(&input, "my-cool-script").is_ok());
     }
@@ -198,7 +198,7 @@ mod tests {
         for invalid in ["-starts", "ends-", "double--hyphen"] {
             let err = TemplatePrompt::validate_input_value(&input, invalid)
                 .expect_err("invalid slug-like values should fail validation");
-            assert!(err.contains("letters, numbers, and hyphens"));
+            assert!(err.contains("lowercase letters and numbers separated by single hyphens"));
         }
     }
 }
