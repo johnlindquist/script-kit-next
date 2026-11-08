@@ -1453,7 +1453,11 @@ impl ScriptListApp {
             let now=self.one_window_clock(); let line=self.one_window.slot_line(now);
             if line.kind==sk_one_window::SlotKind::Holding || (line.kind==sk_one_window::SlotKind::Recent && self.one_window.ledger().last().is_some_and(|e|e.age(now)<120_000)) {
                 let holding=line.kind==sk_one_window::SlotKind::Holding;
-                let undo=line.hints.iter().any(|(k,_)|k=="⌘Z");
+                // Favorites keeps its filter outside the reducer's text. Match
+                // the keyboard owner before advertising the kept-change Undo.
+                let favorites_text_owns_undo = matches!(self.current_view, AppView::FavoritesBrowseView { .. })
+                    && (!self.filter_text.is_empty() || self.one_window_view_staged().is_some());
+                let undo=line.hints.iter().any(|(k,_)|k=="⌘Z") && !favorites_text_owns_undo;
                 let label=if holding {format!("Stop · {} · {}",line.state_words().unwrap_or("Waiting"),line.title)} else if undo {format!("Undo · {}",line.title)} else {line.title};
                 config.left_info=Some(FooterLeftInfo {model_name:label,icon_token:Some(line.icon),keycap:undo.then(||"⌘Z".into()),action:if holding {Some(FooterAction::Stop)}else{undo.then_some(FooterAction::UndoLast)},..Default::default()});
             }

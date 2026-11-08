@@ -131,27 +131,58 @@ impl ScriptListApp {
         self.favorite_deeplink(&self.selected_favorite_id()?)
     }
 
-    fn clamp_favorites_selection(&mut self) {
-        let (filter, selected_index) = match &self.current_view {
-            AppView::FavoritesBrowseView {
-                filter,
-                selected_index,
-            } => (filter.clone(), *selected_index),
-            _ => return,
+    fn select_favorite_source(&mut self, id: &str) {
+        let AppView::FavoritesBrowseView { filter, .. } = &self.current_view else {
+            return;
         };
-        let filtered_len = self.filtered_favorite_ids_for_filter(&filter).len();
-
-        if let AppView::FavoritesBrowseView {
-            selected_index: index,
-            ..
-        } = &mut self.current_view
-        {
-            *index = if filtered_len == 0 {
-                0
-            } else {
-                selected_index.min(filtered_len - 1)
-            };
+        // A removed source has no selection. Never arm its same-position successor.
+        let index = self.filtered_favorite_ids_for_filter(filter)
+            .iter().position(|candidate| candidate == id).unwrap_or(usize::MAX);
+        if let AppView::FavoritesBrowseView { selected_index, .. } = &mut self.current_view {
+            *selected_index = index;
         }
+    }
+
+    fn navigate_favorites(&mut self, up: bool, cx: &mut Context<Self>) -> bool {
+        let AppView::FavoritesBrowseView { filter, selected_index } = &self.current_view else {
+            return false;
+        };
+        let count = self.filtered_favorite_ids_for_filter(filter).len();
+        let target = crate::scrolling::list_interaction::main_menu_navigation_target(
+            0..count, *selected_index, if up { -1 } else { 1 }, *selected_index >= count,
+        );
+        if let Some(target) = target {
+            if let AppView::FavoritesBrowseView { selected_index, .. } = &mut self.current_view {
+                *selected_index = target;
+            }
+            self.builtin_row_stack_scroll_handle.scroll_to_item(target);
+            cx.notify();
+        }
+        true
+    }
+
+    fn favorite_change_done(
+        &mut self,
+        id: String,
+        previous: script_kit_gpui::favorites::Favorites,
+        changed: script_kit_gpui::favorites::Favorites,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_favorite_source(&id);
+        self.one_window_done_undoable(
+            "star", message,
+            Box::new(move |this, cx| {
+                match script_kit_gpui::favorites::restore_favorites_if_unchanged(&changed, &previous) {
+                    Ok(true) => this.select_favorite_source(&id),
+                    Ok(false) => this.notice_failed("Couldn't undo favorite change: Favorites changed since this action", cx),
+                    Err(error) => this.notice_failed(format!("Couldn't undo favorite change: {error}"), cx),
+                }
+                cx.notify();
+            }),
+            cx,
+        );
+        cx.notify();
     }
 
     /// Render the favorites browse list with search/filter.
@@ -313,17 +344,21 @@ impl ScriptListApp {
             .ok_or_else(|| action.selection_required_message().to_string())?;
         let name = self.favorite_row(&id).name;
 
+        let previous = script_kit_gpui::favorites::load_favorites()
+            .map_err(|error| action.failure_message(error))?;
+        if !previous.script_ids.contains(&id) {
+            return Err(action.missing_favorite_message(&name));
+        }
+
         tracing::info!(
             favorite_id = %id,
             action = "favorite_remove",
             "Removing favorite"
         );
         match script_kit_gpui::favorites::remove_favorite(&id) {
-            Ok(_) => {
-                self.clamp_favorites_selection();
+            Ok(changed) => {
                 let success_message = action.success_message(&name);
-                self.one_window_notice(crate::line_notice::INFO, success_message.clone(), cx);
-                cx.notify();
+                self.favorite_change_done(id, previous, changed, success_message.clone(), cx);
                 Ok(success_message)
             }
             Err(e) => {
@@ -346,14 +381,17 @@ impl ScriptListApp {
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
         let name = self.favorite_row(&id).name;
-        let favorites = script_kit_gpui::favorites::load_favorites().unwrap_or_default();
+        let favorites = script_kit_gpui::favorites::load_favorites()
+            .map_err(|error| action.failure_message(error))?;
         let Some(original_index) = favorites.script_ids.iter().position(|item| item == &id) else {
             return Err(action.missing_favorite_message(&name));
         };
         if original_index == 0 {
-            return Ok(action
+            let message = action
                 .boundary_message(&name)
-                .unwrap_or_else(|| format!("'{name}' is already first")));
+                .unwrap_or_else(|| format!("'{name}' is already first"));
+            self.notice_done(message.clone(), cx);
+            return Ok(message);
         }
 
         tracing::info!(
@@ -361,12 +399,11 @@ impl ScriptListApp {
             action = "favorite_move_up",
             "Moving favorite up"
         );
-        script_kit_gpui::favorites::move_favorite_up(&id).map_err(|e| action.failure_message(e))?;
-        if let AppView::FavoritesBrowseView { selected_index, .. } = &mut self.current_view {
-            *selected_index = selected_index.saturating_sub(1);
-        }
-        cx.notify();
-        Ok(action.success_message(&name))
+        let changed = script_kit_gpui::favorites::move_favorite_up(&id)
+            .map_err(|e| action.failure_message(e))?;
+        let message = action.success_message(&name);
+        self.favorite_change_done(id, favorites, changed, message.clone(), cx);
+        Ok(message)
     }
 
     pub(crate) fn move_selected_favorite_down(
@@ -378,14 +415,17 @@ impl ScriptListApp {
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
         let name = self.favorite_row(&id).name;
-        let favorites = script_kit_gpui::favorites::load_favorites().unwrap_or_default();
+        let favorites = script_kit_gpui::favorites::load_favorites()
+            .map_err(|error| action.failure_message(error))?;
         let Some(original_index) = favorites.script_ids.iter().position(|item| item == &id) else {
             return Err(action.missing_favorite_message(&name));
         };
         if original_index + 1 >= favorites.script_ids.len() {
-            return Ok(action
+            let message = action
                 .boundary_message(&name)
-                .unwrap_or_else(|| format!("'{name}' is already last")));
+                .unwrap_or_else(|| format!("'{name}' is already last"));
+            self.notice_done(message.clone(), cx);
+            return Ok(message);
         }
 
         tracing::info!(
@@ -393,13 +433,10 @@ impl ScriptListApp {
             action = "favorite_move_down",
             "Moving favorite down"
         );
-        script_kit_gpui::favorites::move_favorite_down(&id)
+        let changed = script_kit_gpui::favorites::move_favorite_down(&id)
             .map_err(|e| action.failure_message(e))?;
-        if let AppView::FavoritesBrowseView { selected_index, .. } = &mut self.current_view {
-            *selected_index += 1;
-        }
-        self.clamp_favorites_selection();
-        cx.notify();
-        Ok(action.success_message(&name))
+        let message = action.success_message(&name);
+        self.favorite_change_done(id, favorites, changed, message.clone(), cx);
+        Ok(message)
     }
 }

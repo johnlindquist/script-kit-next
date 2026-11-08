@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn favorites_empty_input_undo_runs_the_kept_change_once() {
+    in_launcher("favorite_kept_undo", 29, |cx| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (app, window) = launcher(cx, Jev::Off);
+        let undone = Arc::new(AtomicUsize::new(0));
+        let effect = undone.clone();
+        app.update(cx, |app, cx| {
+            app.transition_current_view_and_rekey_main_automation_surface(
+                AppView::FavoritesBrowseView { filter: String::new(), selected_index: 0 },
+            );
+            app.filter_text.clear();
+            app.one_window_done_undoable("star", "Moved a favorite", Box::new(move |_, _| {
+                effect.fetch_add(1, Ordering::SeqCst);
+            }), cx);
+        });
+        mount_launcher(cx, window, &app);
+        let undo_hint = |cx: &mut gpui::TestAppContext| {
+            app.update(cx, |app, cx| {
+                let info = app.main_window_footer_config_with_cx(Some(cx))
+                    .and_then(|footer| footer.left_info);
+                info.map(|info| (info.action, info.keycap))
+            })
+        };
+        type_into_launcher(cx, window, &app, "pending text");
+        assert_eq!(undo_hint(cx), Some((None, None)), "typing must not advertise the kept-change shortcut");
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("cmd-z").unwrap());
+        wait(cx, 20);
+        assert_eq!(undone.load(Ordering::SeqCst), 0, "nonempty input keeps its own text Undo");
+        type_into_launcher(cx, window, &app, "");
+        assert_eq!(undo_hint(cx), Some((Some(FooterAction::UndoLast), Some("⌘Z".to_string()))));
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("cmd-z").unwrap());
+        wait(cx, 20);
+        assert_eq!(undone.load(Ordering::SeqCst), 1, "the Favorites input reaches its kept Undo");
+        assert_eq!(undo_hint(cx), Some((None, None)), "consumed Undo leaves only its notice");
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("cmd-z").unwrap());
+        wait(cx, 20);
+        assert_eq!(undone.load(Ordering::SeqCst), 1, "the reducer consumes the callback once");
+    });
+}
+
+#[test]
 fn favorites_resolve_saved_source_before_filtering_display_metadata() {
     in_launcher("favorite_source_metadata", 17, |cx| {
         let (app, _) = launcher(cx, Jev::Off);

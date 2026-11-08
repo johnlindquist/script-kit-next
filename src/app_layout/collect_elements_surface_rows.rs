@@ -36,7 +36,11 @@ impl ScriptListApp {
             return;
         };
 
-        outcome.total_count += 1 + footer.buttons.len();
+        let undo_id = format!("{}:undo", crate::one_window::slot_line::SLOT_LINE_ID);
+        let show_undo = footer.left_info.as_ref().is_some_and(|info| {
+            info.action.as_deref() == Some("undo-last")
+        }) && !outcome.elements.iter().any(|element| element.semantic_id == undo_id);
+        outcome.total_count += 1 + footer.buttons.len() + usize::from(show_undo);
 
         if outcome.elements.len() >= limit {
             outcome
@@ -63,6 +67,24 @@ impl ScriptListApp {
             action_disabled: None,
             style: None,
         });
+
+        // The kept Undo moved into the shared footer, but retains its public
+        // semantic identity. Project the actual footer config, not logical
+        // ledger hints that may belong to a different keyboard owner.
+        if show_undo {
+            if outcome.elements.len() >= limit {
+                outcome.warnings.push("footer_elements_truncated_by_limit".to_string());
+                return;
+            }
+            let mut undo = protocol::ElementInfo::button(0, "⌘Z undo");
+            undo.semantic_id = undo_id;
+            undo.value = Some("undo-last".to_string());
+            undo.index = None;
+            undo.role = Some("footer".to_string());
+            undo.source = footer.expected_surface.clone();
+            undo.selectable = Some(true);
+            outcome.elements.push(undo);
+        }
 
         for (index, button) in footer.buttons.iter().enumerate() {
             if outcome.elements.len() >= limit {

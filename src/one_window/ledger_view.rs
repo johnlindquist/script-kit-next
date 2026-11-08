@@ -435,6 +435,19 @@ impl ScriptListApp {
         window: gpui::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Favorites owns its filter separately from the launcher's reducer text.
+        // Send the same kept entry as the footer, without taking text Undo from
+        // a nonempty filter or from the staged action search.
+        if self.one_window_host.window.is_none_or(|main| main == window)
+            && matches!(self.current_view, crate::AppView::FavoritesBrowseView { .. })
+            && self.filter_text.is_empty()
+            && self.one_window_view_staged().is_none()
+        {
+            return self.one_window.ledger().last()
+                .filter(|entry| entry.can_undo())
+                .map(|entry| entry.id)
+                .is_some_and(|id| self.one_window_handle(Event::UndoEntry(id), cx).consumed);
+        }
         self.one_window_host
             .window
             .is_none_or(|main| main == window)

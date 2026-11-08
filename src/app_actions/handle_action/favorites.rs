@@ -84,11 +84,8 @@ impl FavoritesBrowseHandlerAction {
 
     fn mutation_outcome(self, message_result: Result<String, String>) -> DispatchOutcome {
         match message_result {
-            Ok(message) => {
-                let mut outcome = DispatchOutcome::success();
-                outcome.user_message = Some(message);
-                outcome
-            }
+            // Success feedback, including its kept Undo, comes from the mutation.
+            Ok(_) => DispatchOutcome::success(),
             Err(message) => {
                 DispatchOutcome::error(crate::action_helpers::ERROR_ACTION_FAILED, message)
             }

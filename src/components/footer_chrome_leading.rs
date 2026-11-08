@@ -100,6 +100,12 @@ where
         .group("config-footer-left-marker")
         .when(selected, |style| style.bg(active_bg));
 
+    if action == Some(crate::footer_popup::FooterAction::UndoLast) {
+        marker = marker.debug_selector(|| {
+            format!("{}:undo", crate::one_window::slot_line::SLOT_LINE_ID)
+        });
+    }
+
     if interactive {
         marker = marker
             .cursor_pointer()

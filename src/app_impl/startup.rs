@@ -1468,6 +1468,11 @@ impl ScriptListApp {
                                 return;
                             }
 
+                            if this.navigate_favorites(is_up, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
+
                             let emoji_head = this.emoji_head.clone();
                             // Only intercept in views that use Input + list navigation
                             match &mut this.current_view {
@@ -1789,82 +1794,6 @@ impl ScriptListApp {
                                                         .to_lowercase()
                                                         .contains(&filter_lower)
                                                     || id.to_lowercase().contains(&filter_lower)
-                                            })
-                                            .count()
-                                    };
-
-                                    if filtered_len == 0 {
-                                        *selected_index = 0;
-                                        cx.stop_propagation();
-                                        return;
-                                    }
-
-                                    if *selected_index >= filtered_len {
-                                        *selected_index = filtered_len - 1;
-                                    }
-
-                                    if is_up && *selected_index > 0 {
-                                        *selected_index -= 1;
-                                        this.builtin_row_stack_scroll_handle
-                                            .scroll_to_item(*selected_index);
-                                        cx.notify();
-                                    } else if is_down && *selected_index + 1 < filtered_len {
-                                        *selected_index += 1;
-                                        this.builtin_row_stack_scroll_handle
-                                            .scroll_to_item(*selected_index);
-                                        cx.notify();
-                                    }
-                                    cx.stop_propagation();
-                                }
-                                AppView::FavoritesBrowseView {
-                                    selected_index,
-                                    filter,
-                                } => {
-                                    // Replicate render-time filtering from favorites.rs
-                                    let favorites = script_kit_gpui::favorites::load_favorites()
-                                        .unwrap_or_default();
-                                    let resolved: Vec<(String, String)> = favorites
-                                        .script_ids
-                                        .iter()
-                                        .map(|id| {
-                                            let display_name = this
-                                                .scripts
-                                                .iter()
-                                                .find(|s| s.name == *id)
-                                                .map(|s| s.name.clone())
-                                                .or_else(|| {
-                                                    this.scriptlets
-                                                        .iter()
-                                                        .find(|sl| sl.name == *id)
-                                                        .map(|sl| sl.name.clone())
-                                                })
-                                                .unwrap_or_else(|| id.clone());
-                                            let description = this
-                                                .scripts
-                                                .iter()
-                                                .find(|s| s.name == *id)
-                                                .and_then(|s| s.description.clone())
-                                                .or_else(|| {
-                                                    this.scriptlets
-                                                        .iter()
-                                                        .find(|sl| sl.name == *id)
-                                                        .and_then(|sl| sl.description.clone())
-                                                })
-                                                .unwrap_or_default();
-                                            (display_name, description)
-                                        })
-                                        .collect();
-                                    let filtered_len = if filter.is_empty() {
-                                        resolved.len()
-                                    } else {
-                                        let filter_lower = filter.to_lowercase();
-                                        resolved
-                                            .iter()
-                                            .filter(|(name, desc)| {
-                                                name.to_lowercase().contains(&filter_lower)
-                                                    || desc
-                                                        .to_lowercase()
-                                                        .contains(&filter_lower)
                                             })
                                             .count()
                                     };

@@ -98,6 +98,28 @@ pub fn save_favorites(favorites: &Favorites) -> Result<()> {
     save_favorites_to_path(&favorites_file_path(), favorites)
 }
 
+fn restore_favorites_in_path(
+    path: &Path,
+    expected: &Favorites,
+    previous: &Favorites,
+) -> Result<bool> {
+    if load_favorites_from_path(path)? != *expected {
+        return Ok(false);
+    }
+    save_favorites_to_path(path, previous)?;
+    Ok(true)
+}
+
+/// Restore a kept change only while its resulting list is still current.
+/// An older Undo must not overwrite a subsequent edit to membership or order.
+#[allow(dead_code)] // Used via lib.rs path
+pub fn restore_favorites_if_unchanged(
+    expected: &Favorites,
+    previous: &Favorites,
+) -> Result<bool> {
+    restore_favorites_in_path(&favorites_file_path(), expected, previous)
+}
+
 /// Remove a script from favorites by ID. No-op if not present.
 /// Returns the updated favorites list.
 #[allow(dead_code)] // Used via lib.rs path
@@ -233,5 +255,48 @@ mod tests {
 
         let is_favorite = is_favorite_in_path(&path, "script-b").expect("check should work");
         assert!(!is_favorite);
+    }
+
+    #[test]
+    fn undo_restores_membership_and_exact_order_once() {
+        let temp = tempdir().unwrap();
+        let path = test_favorites_path(temp.path());
+        let list = |ids: &[&str]| Favorites {
+            script_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let previous = list(&["first-source", "unmatched-source", "second-source"]);
+        for changed in [
+            list(&["unmatched-source", "first-source", "second-source"]),
+            list(&["first-source", "second-source", "unmatched-source"]),
+            list(&["unmatched-source", "second-source"]),
+        ] {
+            save_favorites_to_path(&path, &changed).unwrap();
+            assert!(restore_favorites_in_path(&path, &changed, &previous).unwrap());
+            assert_eq!(load_favorites_from_path(&path).unwrap(), previous);
+            assert!(!restore_favorites_in_path(&path, &changed, &previous).unwrap());
+            assert_eq!(load_favorites_from_path(&path).unwrap(), previous);
+        }
+    }
+
+    #[test]
+    fn old_undo_preserves_a_newer_edit() {
+        let temp = tempdir().unwrap();
+        let path = test_favorites_path(temp.path());
+        let previous = Favorites { script_ids: vec!["first".into(), "second".into()] };
+        let changed = Favorites { script_ids: vec!["second".into(), "first".into()] };
+        let newer = Favorites { script_ids: vec!["second".into(), "new-source".into()] };
+        save_favorites_to_path(&path, &newer).unwrap();
+        assert!(!restore_favorites_in_path(&path, &changed, &previous).unwrap());
+        assert_eq!(load_favorites_from_path(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn undo_does_not_replace_an_unreadable_store() {
+        let temp = tempdir().unwrap();
+        let path = test_favorites_path(temp.path());
+        save_favorites_to_path(&path, &Favorites::default()).unwrap();
+        fs::write(&path, "unfinished edit").unwrap();
+        assert!(restore_favorites_in_path(&path, &Favorites::default(), &Favorites::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unfinished edit");
     }
 }
