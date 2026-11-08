@@ -1088,3 +1088,6 @@ mod chips;
 
 #[path = "ui_window_enter_button_property_tests_favorites.rs"]
 mod favorites;
+
+#[path = "ui_window_enter_button_property_tests_processes.rs"]
+mod processes;

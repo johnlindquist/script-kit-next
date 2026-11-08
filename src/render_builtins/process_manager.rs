@@ -147,6 +147,62 @@ impl ScriptListApp {
         format!("{} process{}", total_count, suffix)
     }
 
+    /// Enter and the footer resolve the same filtered selection before requesting a stop.
+    fn stop_selected_process(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let AppView::ProcessManagerView { filter, selected_index } = &self.current_view else {
+            return;
+        };
+        let Some((_, process_info)) =
+            self.process_manager_selected_visible_entry(filter, *selected_index)
+        else {
+            return;
+        };
+        let pid = process_info.pid;
+        let script_path = process_info.script_path.clone();
+        let terminate_action = ProcessManagerTerminateAction::StopSelectedProcess;
+
+        tracing::info!(
+            correlation_id = "process-manager-terminate",
+            pid,
+            script_path = script_path.as_str(),
+            "process_manager.terminate_selected"
+        );
+
+        match crate::process_manager::PROCESS_MANAGER.terminate_process(pid) {
+            Ok(()) => {
+                // This destructive refresh repairs a missing selection and
+                // reveals the repaired row. The viewport is otherwise restored
+                // independently by stable PID.
+                self.replace_process_manager_rows(
+                    crate::process_manager::PROCESS_MANAGER.get_active_processes_sorted(),
+                    true,
+                );
+                let script_name = std::path::Path::new(&script_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("process");
+                self.one_window_notice(
+                    crate::line_notice::INFO,
+                    terminate_action.success_hud(script_name),
+                    cx,
+                );
+                if self.cached_processes.is_empty() {
+                    self.go_back_or_close(window, cx);
+                    return;
+                }
+                cx.notify();
+            }
+            Err(err_msg) => {
+                tracing::warn!(
+                    pid,
+                    error = err_msg.as_str(),
+                    "process_manager.terminate_failed"
+                );
+                self.notice_failed(terminate_action.failure_message(pid, &err_msg), cx);
+            }
+        }
+    }
+
     fn replace_process_manager_rows(
         &mut self,
         new_processes: Vec<crate::process_manager::ProcessInfo>,
@@ -380,62 +436,7 @@ impl ScriptListApp {
                     }
                     cx.stop_propagation();
                 } else if is_key_enter(key) {
-                    // Kill selected process
-                    if let Some((_, process_info)) = filtered.get(current_selected) {
-                        let pid = process_info.pid;
-                        let script_path = process_info.script_path.clone();
-                        let terminate_action = ProcessManagerTerminateAction::StopSelectedProcess;
-
-                        tracing::info!(
-                            correlation_id = "process-manager-terminate",
-                            pid,
-                            script_path = script_path.as_str(),
-                            "process_manager.terminate_selected"
-                        );
-
-                        match crate::process_manager::PROCESS_MANAGER.terminate_process(pid) {
-                            Ok(()) => {
-                                // This destructive refresh repairs a missing selection and
-                                // reveals the repaired row. The viewport is otherwise restored
-                                // independently by stable PID.
-                                this.replace_process_manager_rows(
-                                    crate::process_manager::PROCESS_MANAGER
-                                        .get_active_processes_sorted(),
-                                    true,
-                                );
-
-                                let script_name = std::path::Path::new(&script_path)
-                                    .file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("process");
-
-                                this.one_window_notice(
-                                    crate::line_notice::INFO,
-                                    terminate_action.success_hud(script_name),
-                                    cx,
-                                );
-
-                                let new_len = this.cached_processes.len();
-                                if new_len == 0 {
-                                    this.go_back_or_close(window, cx);
-                                    return;
-                                }
-
-                                cx.notify();
-                            }
-                            Err(err_msg) => {
-                                tracing::warn!(
-                                    pid,
-                                    error = err_msg.as_str(),
-                                    "process_manager.terminate_failed"
-                                );
-                                this.notice_failed(
-                                    terminate_action.failure_message(pid, &err_msg),
-                                    cx,
-                                );
-                            }
-                        }
-                    }
+                    this.stop_selected_process(window, cx);
                     cx.stop_propagation();
                 } else {
                     cx.propagate();

@@ -32,6 +32,9 @@ impl ScriptListApp {
             AppView::ProfileSearchView { .. } => {
                 return "Switch Profile".to_string();
             }
+            AppView::ProcessManagerView { .. } => {
+                return "Stop".to_string();
+            }
             AppView::ScriptList => {}
             _ => return "Run".to_string(),
         }
@@ -243,6 +246,8 @@ impl ScriptListApp {
                     self.submit_arg_prompt_from_current_state(&prompt_id, cx);
                 } else if matches!(self.current_view, AppView::SdkReferenceView { .. }) {
                     let _ = self.copy_selected_sdk_reference_markdown(cx);
+                } else if matches!(self.current_view, AppView::ProcessManagerView { .. }) {
+                    self.stop_selected_process(window, cx);
                 } else if matches!(self.current_view, AppView::ScriptTemplateCatalogView { .. }) {
                     if let Some(template) = self.selected_script_template() {
                         self.show_naming_dialog_for_script_template(template, window, cx);
@@ -719,6 +724,12 @@ impl ScriptListApp {
                 selected_index,
             } => self
                 .current_app_commands_selected_visible_row_name(filter, *selected_index)
+                .is_some(),
+            AppView::ProcessManagerView {
+                filter,
+                selected_index,
+            } => self
+                .process_manager_selected_visible_entry(filter, *selected_index)
                 .is_some(),
             AppView::FavoritesBrowseView { .. } => self
                 .selected_favorite_id()

@@ -1337,6 +1337,8 @@ impl ScriptListApp {
             "placeholder": self.gpui_input_state.read(cx).presentation().placeholder().to_string(),
             "line": self.observable_prompt_header().line,
             "recent": self.one_window.recent_line(now),
+            // Distinguish a new response from the same words left on screen.
+            "noticeRevision": self.one_window_host.ledger.said,
             "staged": self.one_window.staged().map(|staged| staged.subject.title.as_str()),
         })
     }
