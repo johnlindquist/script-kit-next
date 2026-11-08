@@ -1351,6 +1351,14 @@ impl ScriptListApp {
                 item_ix: 0,
                 offset_in_item: gpui::px(0.0),
             },
+            // At the first choice, follow-selection includes its heading. A
+            // renamed/replaced leading section must not re-anchor the first row
+            // at the viewport edge and scroll its 28pt header out of the glass.
+            // A user's manual scroll keeps the identity-based restoration below.
+            MainListReplacementPolicy::PreserveViewport(ref snap)
+                if snap.intent == MainMenuViewportIntent::FollowSelection
+                    && self.main_menu_result_caches.first_selectable_index() == Some(self.selected_index) =>
+                gpui::ListOffset { item_ix: 0, offset_in_item: gpui::px(0.) },
             MainListReplacementPolicy::PreserveViewport(snapshot)
                 if snapshot.query_stamp == self.main_menu_committed_query_stamp() =>
             {

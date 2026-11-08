@@ -111,6 +111,13 @@ impl ScriptListApp {
             self.file_search_rename_typed(cx);
             return;
         }
+        // While a clipping is being labelled the input holds its label, not a filter.
+        if self.clipboard_label_edit.is_some()
+            && matches!(self.current_view, AppView::ClipboardHistoryView { .. })
+        {
+            cx.notify();
+            return;
+        }
 
         let mut new_text = self.gpui_input_state.read(cx).value().to_string();
         if self.one_window_host.cursor_voice.dictated_input.as_ref().is_some_and(|s|s!=&new_text){self.one_window_host.cursor_voice.dictated_input=None;}
@@ -605,6 +612,12 @@ impl ScriptListApp {
                 }
                 return; // Don't run main menu filter logic
             }
+            AppView::SdkReferenceView { filter, selected_index, .. }
+            | AppView::ScriptTemplateCatalogView { filter, selected_index, .. } => {
+                self.filter_text = new_text.clone();
+                if Self::sync_builtin_query_state(filter, selected_index, &new_text) { cx.notify(); }
+                return;
+            }
             AppView::TipsView {
                 filter,
                 selected_index,
@@ -618,14 +631,9 @@ impl ScriptListApp {
                 }
                 return; // Don't run main menu filter logic
             }
-            AppView::ScriptTemplateCatalogView { filter, selected_index, .. } => {
-                self.filter_text = new_text.clone();
-                if Self::sync_builtin_query_state(filter, selected_index, &new_text) { cx.notify(); }
-                return;
-            }
             AppView::NotesBrowseView { search } => {
                 self.filter_text = new_text.clone();
-                if search.query != new_text {
+                if search.active_input() != new_text {
                     search.refresh(new_text, &crate::notes::notes_brain_days_dir());
                     self.notes_browse_scroll_handle.scroll_to_top_of_item(0);
                     self.begin_list_viewport_scroll(

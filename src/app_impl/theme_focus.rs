@@ -290,6 +290,15 @@ impl ScriptListApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.apply_pending_focus_with_policy(false, window, cx)
+    }
+
+    pub(crate) fn apply_pending_focus_with_policy(
+        &mut self,
+        preserve_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(target) = self.pending_focus.take() else {
             return false;
         };
@@ -332,7 +341,9 @@ impl ScriptListApp {
             FocusTarget::EditorPrompt => {
                 if let AppView::DayPage { entity, .. } = &self.current_view {
                     let entity = entity.clone();
-                    entity.update(cx, |view, cx| view.focus_editor(window, cx));
+                    entity.update(cx, |view, cx| {
+                        if preserve_selection { view.focus_editor_preserving_state(window, cx); } else { view.focus_editor(window, cx); }
+                    });
                     self.focused_input = FocusedInput::None;
                 } else {
                     let entity = match &self.current_view {
@@ -413,7 +424,13 @@ impl ScriptListApp {
                 }
             }
             FocusTarget::AppRoot => {
-                window.focus(&self.focus_handle, cx);
+                // A rich div normally belongs to the root. Its passage reader and
+                // comment field, however, own real input and selection after ⌘K.
+                let owner = match &self.current_view {
+                    AppView::DivPrompt { entity, .. } => entity.read(cx).review_focus(cx),
+                    _ => None,
+                };
+                window.focus(owner.as_ref().unwrap_or(&self.focus_handle), cx);
                 // Don't reset focused_input here - the caller already set it appropriately.
                 // For example, ArgPrompt sets focused_input = ArgPrompt before setting
                 // pending_focus = AppRoot, and we want to preserve that so the cursor blinks.

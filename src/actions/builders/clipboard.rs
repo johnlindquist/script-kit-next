@@ -218,7 +218,14 @@ pub fn get_clipboard_history_context_actions(entry: &ClipboardEntryInfo) -> Vec<
         Action::new(
             "clip:clipboard_paste",
             paste_destination_plan.title(entry),
-            Some("Copies to clipboard and pastes to the focused app".to_string()),
+            Some(
+                if entry_plan.is_image() {
+                    "Copies the image to the clipboard and pastes to the focused app"
+                } else {
+                    "Copies plain text to the clipboard, then pastes it without formatting"
+                }
+                .to_string(),
+            ),
             ActionCategory::ScriptContext,
         )
         .with_shortcut("↵")
@@ -385,6 +392,51 @@ pub fn get_clipboard_history_context_actions(entry: &ClipboardEntryInfo) -> Vec<
     }
 
     actions.push(entry_plan.pin_action());
+
+    actions.push(
+        Action::new(
+            "clip:clipboard_label",
+            "Label This Clipping…",
+            Some("Give it a title of its own; its text stays as copied".to_string()),
+            ActionCategory::ScriptContext,
+        )
+        .with_icon(IconName::Pencil)
+        .with_section("Edit"),
+    );
+    if entry_plan.is_text() {
+        actions.push(
+            Action::new(
+                "clip:clipboard_combine_below",
+                "Combine With the Clipping Below",
+                Some(
+                    "Make one new clipping from this and the one below it, word for word; both originals stay"
+                        .to_string(),
+                ),
+                ActionCategory::ScriptContext,
+            )
+            .with_icon(IconName::Plus)
+            .with_section("Edit"),
+        );
+    }
+    let paused = crate::clipboard_history::recording_paused();
+    actions.push(
+        Action::new(
+            "clip:clipboard_toggle_recording",
+            if paused {
+                "Resume Recording Copies"
+            } else {
+                "Pause Recording Copies"
+            },
+            Some(if paused {
+                "New copies are added to history again".to_string()
+            } else {
+                "Stop adding new copies to history until you resume; nothing is deleted".to_string()
+            }),
+            ActionCategory::ScriptContext,
+        )
+        .with_icon(IconName::EyeOff)
+        .with_section("History"),
+    );
 
     actions.push(
         Action::new(
@@ -616,7 +668,13 @@ mod tests {
     #[test]
     fn test_get_clipboard_history_context_actions_assigns_named_sections() {
         let actions = get_clipboard_history_context_actions(&entry_info(ContentType::Text, false));
-        let allowed = ["Actions", "Edit", "Share", "Destructive"];
+        let allowed = ["Actions", "Edit", "Share", "History", "Destructive"];
+        let history_rows: Vec<_> = actions
+            .iter()
+            .filter(|a| a.section.as_deref() == Some("History"))
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(history_rows, ["clip:clipboard_toggle_recording"]);
 
         assert!(
             !actions.is_empty(),

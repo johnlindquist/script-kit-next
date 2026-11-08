@@ -56,7 +56,7 @@ def card(m, png, zoom):
     out = Image.new("RGB", (WIDTH, height), BG)
     d = ImageDraw.Draw(out)
     step = m["step"]
-    d.text((40, 16), step.get("name", ""), fill=(236, 236, 240), font=font(22))
+    d.text((40, 16), f"Window {m['runtime']+1} · {step.get('name', '')}", fill=(236, 236, 240), font=font(22))
     typed = m.get("inputValue", "")
     d.text((40, 42), f"input: {typed!r}" if typed else "input: (empty)", fill=(150, 152, 160), font=font(15))
     out.paste(full, (40, head))

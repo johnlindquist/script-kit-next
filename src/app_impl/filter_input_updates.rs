@@ -475,7 +475,9 @@ impl ScriptListApp {
                     computed.lifetime != live.lifetime
                         || computed.scope_revision != live.scope_revision
                 });
-        if root_scope_changed
+        // Local launcher names and the input that names them commit in the
+        // same event. Provider work stays asynchronous and generation-fenced.
+        if self.one_window_owns(&value) || root_scope_changed
             || filter_change_flips_list_structure(&self.computed_filter_text, &value)
         {
             self.filter_coalescer.reset();
@@ -832,10 +834,8 @@ impl ScriptListApp {
                 Self::sync_builtin_query_state(filter, selected_index, text);
                 true
             }
-            AppView::ProfileSearchView {
-                filter,
-                selected_index,
-            } => {
+            AppView::ProfileSearchView { filter, selected_index }
+            | AppView::SdkReferenceView { filter, selected_index, .. } => {
                 Self::sync_builtin_query_state(filter, selected_index, text);
                 true
             }
@@ -929,7 +929,7 @@ impl ScriptListApp {
                 true
             }
             AppView::NotesBrowseView { search } => {
-                if search.query != text {
+                if search.active_input() != text {
                     search.refresh(text.to_string(), &crate::notes::notes_brain_days_dir());
                     self.notes_browse_scroll_handle.scroll_to_item(0);
                     tracked_reset = true;

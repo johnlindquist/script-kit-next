@@ -50,11 +50,12 @@
    ]
   },
   "s2-03-concise": {
+   "chips": ["@clipboard"],
    "exact": false,
    "marks": [
     {
      "word": "subject",
-     "text": "@clipboard"
+     "text": "this"
     },
     {
      "word": "details",
@@ -63,6 +64,7 @@
    ]
   },
   "s2-settled": {
+   "chips": ["@clipboard"],
    "marks": [
     {
      "word": "action",
@@ -70,7 +72,7 @@
     },
     {
      "word": "subject",
-     "text": "@clipboard"
+     "text": "this"
     },
     {
      "word": "details",
@@ -79,6 +81,8 @@
    ]
   },
   "s2-why": {
+   "contextTab": true,
+   "chips": ["@clipboard"],
    "marks": [
     {
      "word": "action",
@@ -86,7 +90,7 @@
     },
     {
      "word": "subject",
-     "text": "@clipboard"
+     "text": "this"
     },
     {
      "word": "details",
@@ -94,6 +98,7 @@
     }
    ]
   },
+  "s2-release-chip": {"chips": [], "exact": false},
   "s3-settled": {
    "marks": [
     {
@@ -205,6 +210,7 @@
    ]
   },
   "s2-space": {
+   "chips": ["@clipboard"],
    "marks": [
     {
      "word": "action",
@@ -212,7 +218,7 @@
     },
     {
      "word": "subject",
-     "text": "@clipboard"
+     "text": "this"
     },
     {
      "word": "details",
@@ -221,6 +227,7 @@
    ]
   },
   "s2-back": {
+   "chips": ["@clipboard"],
    "marks": [
     {
      "word": "action",
@@ -228,7 +235,7 @@
     },
     {
      "word": "subject",
-     "text": "@clipboard"
+     "text": "this"
     },
     {
      "word": "details",

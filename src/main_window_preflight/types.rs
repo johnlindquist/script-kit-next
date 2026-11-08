@@ -20,7 +20,7 @@ pub(crate) enum MainWindowPreflightActionKind {
     AskAi,
     InspectIssues,
     PasteResumeCommand,
-    CopyCalculator,
+    ShowCalculatorAnswer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

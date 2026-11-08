@@ -599,6 +599,19 @@ impl ScriptListApp {
     }
 
     fn handle_action(&mut self, action_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_action_with_clipboard_entry(action_id, None, window, cx);
+    }
+
+    fn handle_action_with_clipboard_entry(
+        &mut self,
+        action_id: String,
+        bound: Option<clipboard_history::ClipboardEntryMeta>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.handle_brain_inbox_item_action(&action_id, cx) {
+            return;
+        }
         if action_id.starts_with("brain_inbox_open:") {
             if !self.open_brain_inbox_action(&action_id, cx) {
                 self.notice_failed(
@@ -643,10 +656,14 @@ impl ScriptListApp {
         }
 
         let selected_clipboard_entry = if action_id_stripped.starts_with("clipboard_") {
-            self.selected_clipboard_entry()
+            bound.or_else(|| self.selected_clipboard_entry())
         } else {
             None
         };
+        if action_id_stripped == "clipboard_label" {
+            self.begin_clipboard_label(selected_clipboard_entry, window, cx);
+            return;
+        }
         // Clipboard actions handle their own transitions and notifications.
         let clipboard_outcome =
             self.handle_clipboard_action(&action_id_stripped, selected_clipboard_entry, &dctx, cx);

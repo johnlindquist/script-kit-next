@@ -16,6 +16,7 @@ pub struct SearchMatcher {
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
+    whole_word: bool,
 }
 
 /// One search over an input: the query, how the built-in panel shows it, and
@@ -130,6 +131,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
+        cx.notify();
+    }
+
+    /// Restrict literal search and replacement to Unicode word boundaries.
+    pub fn set_search_whole_word(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.search_session.matcher.set_whole_word(enabled);
         cx.notify();
     }
 
@@ -257,7 +264,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.search_session.matcher.begin_replacement();
         let count = ranges.len();
-        self.replace_text_in_range_silent(Some(0..self.text.len()), &text.to_string(), window, cx);
+        let document = self.range_to_utf16(&(0..self.text.len()));
+        self.replace_text_in_range_silent(Some(document), &text.to_string(), window, cx);
         self.scroll_to(0, Some(MoveDirection::Down), cx);
         count
     }
@@ -304,6 +312,7 @@ impl SearchMatcher {
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
+            whole_word: false,
         }
     }
 
@@ -325,6 +334,17 @@ impl SearchMatcher {
                 .expect("failed to build input search query")
         });
         self.update_matches();
+    }
+
+    pub fn whole_word(&self) -> bool {
+        self.whole_word
+    }
+
+    pub fn set_whole_word(&mut self, enabled: bool) {
+        if self.whole_word != enabled {
+            self.whole_word = enabled;
+            self.update_matches();
+        }
     }
 
     pub fn matched_ranges(&self) -> Rc<Vec<Range<usize>>> {
@@ -397,11 +417,23 @@ impl SearchMatcher {
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
         if let Some(query) = &self.query {
+            use unicode_segmentation::UnicodeSegmentation as _;
             let text = self.text.to_string();
+            let boundaries = self.whole_word.then(|| {
+                text.split_word_bound_indices()
+                    .map(|(i, _)| i)
+                    .chain(std::iter::once(text.len()))
+                    .collect::<Vec<_>>()
+            });
             ranges.extend(
                 query
-                    .stream_find_iter(text.as_bytes())
-                    .map(|result| result.expect("input search match").range()),
+                    .find_iter(text.as_bytes())
+                    .map(|m| m.range())
+                    .filter(|r| {
+                        boundaries.as_ref().is_none_or(|b| {
+                            b.binary_search(&r.start).is_ok() && b.binary_search(&r.end).is_ok()
+                        })
+                    }),
             );
         }
         self.matched_ranges = Rc::new(ranges);
@@ -440,6 +472,20 @@ impl DoubleEndedIterator for SearchMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_words_respect_unicode_boundaries_and_toggle_without_changing_the_query() {
+        let mut m = SearchMatcher::new();
+        m.update(&Rope::from("Fern Fernhill 不 Fern, Fern_2 e\u{301}clair e"));
+        m.update_query("Fern", false);
+        assert_eq!(m.len(), 4);
+        m.set_whole_word(true);
+        assert_eq!(m.len(), 2);
+        m.update_query("e", false);
+        assert_eq!(m.len(), 1);
+        m.set_whole_word(false);
+        assert!(m.len() > 1);
+    }
 
     #[test]
     fn finds_navigates_and_preserves_replacement_position() {

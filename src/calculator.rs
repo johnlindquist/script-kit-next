@@ -1,3 +1,6 @@
+mod dates;
+mod length;
+
 use itertools::Itertools;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -19,6 +22,18 @@ pub struct CalculatorInlineResult {
 }
 
 pub fn try_build(input: &str) -> Option<CalculatorInlineResult> {
+    if input
+        .trim_start()
+        .get(..11)
+        .is_some_and(|s| s.eq_ignore_ascii_case("days until "))
+    {
+        if let Some(value) = dates::until(input, chrono::Local::now().date_naive()) {
+            return Some(value);
+        }
+    }
+    if let Some(conversion) = length::try_build(input) {
+        return Some(conversion);
+    }
     // "20% of 150" reads as 20% times 150.
     let prepared = percent_of_re().replace_all(input, "% * ").into_owned();
     if !looks_like_math(&prepared) {

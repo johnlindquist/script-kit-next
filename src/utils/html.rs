@@ -87,6 +87,8 @@ pub enum HtmlElement {
     },
     /// Line break
     LineBreak,
+    /// `<progress value max>`: how far along something is, as `value` of `max`.
+    Progress { value: f32, max: f32 },
     /// Div container with optional class attribute
     Div {
         classes: Option<String>,
@@ -366,6 +368,26 @@ impl<'a> HtmlParser<'a> {
         match tag_name.as_str() {
             "br" => return Some(HtmlElement::LineBreak),
             "hr" => return Some(HtmlElement::HorizontalRule),
+            "progress" => {
+                let number = |name: &str| {
+                    attributes
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .and_then(|(_, v)| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
+                };
+                let max = number("max").filter(|m| *m > 0.0).unwrap_or(1.0);
+                let value = number("value").unwrap_or(0.0).clamp(0.0, max);
+                // Fallback text between the tags is for browsers without the element.
+                if self
+                    .remaining()
+                    .to_ascii_lowercase()
+                    .contains("</progress>")
+                {
+                    let _ = self.parse_children("progress");
+                }
+                return Some(HtmlElement::Progress { value, max });
+            }
             _ => {}
         }
 
@@ -595,6 +617,9 @@ pub fn elements_to_text(elements: &[HtmlElement]) -> String {
             HtmlElement::LineBreak => {
                 result.push('\n');
             }
+            HtmlElement::Progress { value, max } => {
+                result.push_str(&format!("{}%", (value / max * 100.0).round()));
+            }
         }
     }
 
@@ -608,6 +633,27 @@ mod tests {
     // ========================================================================
     // strip_html_tags tests
     // ========================================================================
+
+    #[test]
+    fn progress_reads_value_of_max() {
+        assert_eq!(
+            parse_html(r#"<progress value="3" max="10"></progress><p>after</p>"#),
+            vec![
+                HtmlElement::Progress {
+                    value: 3.0,
+                    max: 10.0
+                },
+                HtmlElement::Paragraph(vec![HtmlElement::Text("after".into())])
+            ]
+        );
+        assert_eq!(
+            parse_html("<progress value=\"40\">"),
+            vec![HtmlElement::Progress {
+                value: 1.0,
+                max: 1.0
+            }]
+        );
+    }
 
     #[test]
     fn test_basic_tag_removal() {

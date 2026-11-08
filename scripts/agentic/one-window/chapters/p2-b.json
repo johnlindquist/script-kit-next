@@ -5,7 +5,7 @@
  {"name":"esc-unstaged","key":"escape","waitMs":600},
  {"name":"jev-slow","type":"remind me to call mom at 5","waitMs":0},
  {"name":"jev-down","waitMs":1500},
- {"name":"word-marks","type":"summarize @selection for >:dev","waitMs":500},
+ {"name":"word-marks","type":"summarize @selection for >:dev","chipsFromType":["@selection"],"waitMs":500},
  {"name":"lebron-w","type":"w","waitMs":120},
  {"name":"lebron-when-does","append":"hen does","waitMs":120},
  {"name":"lebron-when-does-lebron","append":" lebron","waitMs":120},

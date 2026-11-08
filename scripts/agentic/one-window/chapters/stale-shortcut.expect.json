@@ -1,0 +1,30 @@
+{
+  "first-answer": {
+    "surface": "ScriptList",
+    "view": null,
+    "firstReading": "fresh",
+    "lastRunKey": null,
+    "parts": 0
+  },
+  "stale": {
+    "surface": "ScriptList",
+    "view": null,
+    "firstReading": "stale",
+    "lastRunKey": null,
+    "parts": 0
+  },
+  "press-stale-shortcut": {
+    "surface": "ScriptList",
+    "view": null,
+    "firstReading": "stale",
+    "lastRunKey": null,
+    "parts": 0
+  },
+  "fresh-without-repress": {
+    "surface": "ScriptList",
+    "view": null,
+    "firstReading": "fresh",
+    "lastRunKey": null,
+    "parts": 0
+  }
+}

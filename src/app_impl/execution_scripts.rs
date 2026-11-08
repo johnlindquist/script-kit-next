@@ -501,6 +501,7 @@ impl ScriptListApp {
                             PromptMessage::ShowTemplate {
                                 id,
                                 template: plan.template.clone(),
+                                origin: scriptlet.file_path.as_ref().filter(|p| !p.is_empty()).cloned().map_or(crate::prompts::TemplateDefaultsOrigin::Unowned,crate::prompts::TemplateDefaultsOrigin::Scriptlet),
                             },
                             cx,
                         );

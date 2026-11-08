@@ -156,7 +156,14 @@ fn main_descriptor(id: &str, family: &str, route: &str, presentation: &str) -> F
 fn declared_descriptor(id: &str) -> Option<FixtureDescriptor> {
     let (route, owner) = match id {
         "main.script-list"
+        | "main.script-list-offline-delay"
         | "main.subject-tabs"
+        | "main.launcher-basics"
+        | "main.launcher-ready"
+        | "main.launcher-text-samples"
+        | "main.launcher-cold"
+        | "main.launcher-reading"
+        | "main.launcher-watch"
         | "main.root-search-frame-stability"
         | "main-search-contract"
         | "main.menu-syntax-trigger"

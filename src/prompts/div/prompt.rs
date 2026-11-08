@@ -20,6 +20,7 @@ pub struct DivPrompt {
     pub container_options: ContainerOptions,
     /// Scroll handle for tracking scroll position
     pub scroll_handle: ScrollHandle,
+    pub(super) review: super::review::Review,
     /// Pre-extracted prompt colors for efficient rendering (Copy, 28 bytes)
     /// Avoids re-extracting colors from theme on every render
     pub(super) prompt_colors: theme::PromptColors,
@@ -108,6 +109,7 @@ impl DivPrompt {
             design_variant,
             container_options,
             scroll_handle: ScrollHandle::new(),
+            review: Default::default(),
             prompt_colors,
         }
     }
@@ -116,6 +118,9 @@ impl DivPrompt {
     /// simulateKey dispatcher can drive Enter/Escape on div prompts the same
     /// way real key dispatch does.
     pub fn submit(&mut self) {
+        if self.reviewing() {
+            return;
+        }
         (self.on_submit)(self.id.clone(), None);
     }
 

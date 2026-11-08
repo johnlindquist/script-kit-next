@@ -159,6 +159,64 @@ pub fn focus_window(window_id: u32) -> Result<()> {
         .inspect(|_| info!(window_id, "Focused window"))
 }
 
+/// Moves a window one desktop (Mission Control space) left or right without switching to it
+/// first. macOS has no public API for this, so the window's title bar is held while
+/// Control-Arrow switches desktops, the way a person drags a window across, then released.
+#[instrument]
+pub fn move_window_to_adjacent_desktop(window_id: u32, next: bool) -> Result<()> {
+    crate::runtime_policy::check(crate::runtime_policy::ExternalEffect::NativeInput)?;
+    let window = super::query::list_windows()?
+        .into_iter()
+        .find(|w| w.id == window_id)
+        .ok_or_else(|| anyhow::anyhow!("the window closed or changed; refresh the list"))?;
+    focus_window(window_id)?;
+    hold_title_bar_and_switch_desktop(&window.bounds, next)?;
+    info!(window_id, next, "Moved window to adjacent desktop");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn hold_title_bar_and_switch_desktop(bounds: &super::types::Bounds, next: bool) -> Result<()> {
+    use core_graphics::event::{
+        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+    };
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use core_graphics::geometry::CGPoint;
+    const LEFT_ARROW: u16 = 123;
+    const RIGHT_ARROW: u16 = 124;
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| anyhow::anyhow!("couldn't create an input source"))?;
+    // A point on the title bar, clear of the traffic-light buttons.
+    let grab = CGPoint::new(
+        bounds.x as f64 + (bounds.width as f64 / 2.0).min(160.0),
+        bounds.y as f64 + 10.0,
+    );
+    let mouse = |kind: CGEventType| {
+        CGEvent::new_mouse_event(source.clone(), kind, grab, CGMouseButton::Left)
+            .map_err(|_| anyhow::anyhow!("couldn't create a mouse event"))
+    };
+    mouse(CGEventType::LeftMouseDown)?.post(CGEventTapLocation::HID);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    mouse(CGEventType::LeftMouseDragged)?.post(CGEventTapLocation::HID);
+    let key = if next { RIGHT_ARROW } else { LEFT_ARROW };
+    for down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), key, down)
+            .map_err(|_| anyhow::anyhow!("couldn't create a key event"))?;
+        event.set_flags(CGEventFlags::CGEventFlagControl);
+        event.post(CGEventTapLocation::HID);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    // Let the desktop switch finish while the window is still held.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    mouse(CGEventType::LeftMouseUp)?.post(CGEventTapLocation::HID);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hold_title_bar_and_switch_desktop(_bounds: &super::types::Bounds, _next: bool) -> Result<()> {
+    anyhow::bail!("moving windows between desktops is only available on macOS")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::registry;

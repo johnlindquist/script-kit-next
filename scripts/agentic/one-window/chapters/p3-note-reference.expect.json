@@ -1,4 +1,5 @@
 {
+  "note-prefix": { "input": "@notes:", "header": "Recent Notes · ↓ to choose", "selectionArmed": false, "view": null },
   "missing-note": { "input": "@notes:qxneverexists", "view": null },
   "return-without-a-note": { "input": "@notes:qxneverexists", "view": null },
   "matching-note": { "enter": "↵ Attach Note", "view": null },

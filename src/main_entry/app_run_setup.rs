@@ -649,17 +649,7 @@ app.run(move |cx: &mut App| {
             // Mirror the user's global hotkeys on the tray rows (launcher,
             // Notes, Agent Chat) so the menu and the shortcuts stay in
             // lockstep instead of hiding the bindings.
-            let tray_shortcuts = tray::TrayShortcuts {
-                main: tray::main_shortcut_accelerator(&config_for_tray_actions.hotkey),
-                notes: config_for_tray_actions
-                    .get_notes_hotkey()
-                    .as_ref()
-                    .and_then(tray::main_shortcut_accelerator),
-                agent_chat: config_for_tray_actions
-                    .get_ai_hotkey()
-                    .as_ref()
-                    .and_then(tray::main_shortcut_accelerator),
-            };
+            let tray_shortcuts = tray::TrayShortcuts::from_config(&config_for_tray_actions);
             let tray_manager = cx.update(|_cx| match TrayManager::new(update_state.clone(), tray_shortcuts.clone()) {
                 Ok(tm) => {
                     logging::log("TRAY", "Tray icon initialized successfully (deferred)");
@@ -2174,11 +2164,10 @@ cx.spawn(async move |cx: &mut gpui::AsyncApp| {
                                             });
                                             view.handle_actions_dialog_activation(
                                                 staged_host,
-                                                activation.clone(),
+                                                activation,
                                                 window,
                                                 ctx,
-                                            );
-                                            activation
+                                            )
                                         },
                                     )
                                 } else {
@@ -2198,6 +2187,7 @@ cx.spawn(async move |cx: &mut gpui::AsyncApp| {
                                         }
                                         Some("termPrompt") => Some(ActionsDialogHost::TermPrompt),
                                         Some("formPrompt") => Some(ActionsDialogHost::FormPrompt),
+                                        Some("selectPrompt") => Some(ActionsDialogHost::SelectPrompt),
                                         Some("chatPrompt") => Some(ActionsDialogHost::ChatPrompt),
                                         Some("mainList") => Some(ActionsDialogHost::MainList),
                                         Some("fileSearch") => Some(ActionsDialogHost::FileSearch),

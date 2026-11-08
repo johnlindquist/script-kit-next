@@ -34,7 +34,7 @@ impl OneWindow {
         if let Some(taken) = self.chip_key(now, &key, fx) {
             return taken;
         }
-        if key == Key::Enter && armed {
+        if armed && matches!(key, Key::Enter | Key::CmdDigit(_)) {
             fx.push(Effect::EnterIgnored);
             return true;
         }
@@ -220,6 +220,12 @@ impl OneWindow {
             Some(row) => {
                 self.list.asking = false;
                 self.run(now, row, RunHow::Slot, fx);
+            }
+            None if self.list.jev.get(i).is_some_and(|slot| slot.stale) => {
+                // A stale action is not a reservation for whichever action the
+                // next response puts here. Only a genuinely empty place can wait.
+                self.list.held = None;
+                fx.push(Effect::EnterIgnored);
             }
             None => self.list.held = Some(i),
         }

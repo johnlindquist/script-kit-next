@@ -20,6 +20,7 @@ use crate::theme;
 
 use super::SubmitCallback;
 
+mod defaults;
 mod prompt;
 mod render;
 #[cfg(test)]
@@ -27,4 +28,4 @@ mod tests;
 mod types;
 
 pub use prompt::TemplatePrompt;
-pub use types::TemplateInput;
+pub use types::{TemplateDefaultsOrigin, TemplateInput};

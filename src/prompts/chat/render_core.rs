@@ -639,6 +639,16 @@ impl Render for ChatPrompt {
             prompt = prompt.child(attachment);
         }
 
+        if let Some(extras) = self.render_composer_extras(cx) {
+            prompt = prompt.child(
+                div()
+                    .w_full()
+                    .px(px(CHAT_LAYOUT_PADDING_X))
+                    .pt(px(CHAT_LAYOUT_SECTION_PADDING_Y))
+                    .child(extras),
+            );
+        }
+
         prompt = prompt.child(messages_content).child(
             crate::components::list_scroll_affordance::render_jump_to_latest_slot(
                 &self.theme,

@@ -1978,7 +1978,7 @@ mod from_dialog_builtin_action_validation_tests_22 {
     }
 
     #[test]
-    fn batch22_clipboard_image_more_actions_than_text() {
+    fn batch22_clipboard_image_and_text_offer_type_specific_commands() {
         let text_entry = ClipboardEntryInfo {
             id: "1".into(),
             content_type: ContentType::Text,
@@ -1995,14 +1995,8 @@ mod from_dialog_builtin_action_validation_tests_22 {
             image_dimensions: Some((50, 50)),
             frontmost_app_name: None,
         };
-        let t = get_clipboard_history_context_actions(&text_entry).len();
-        let i = get_clipboard_history_context_actions(&img_entry).len();
-        assert!(
-            i > t,
-            "Image {} should have more actions than text {}",
-            i,
-            t
-        );
+        crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+        crate::actions::clipboard_inventory::assert_standard_actions(&img_entry);
     }
 
     // ============================================================
@@ -8059,7 +8053,7 @@ mod from_dialog_builtin_action_validation_tests_27 {
     }
 
     #[test]
-    fn cat27_17_clipboard_image_more_actions_than_text() {
+    fn cat27_17_clipboard_image_and_text_offer_type_specific_commands() {
         let text_entry = ClipboardEntryInfo {
             id: "1".into(),
             content_type: ContentType::Text,
@@ -8076,9 +8070,8 @@ mod from_dialog_builtin_action_validation_tests_27 {
             image_dimensions: Some((10, 10)),
             frontmost_app_name: None,
         };
-        let text_actions = get_clipboard_history_context_actions(&text_entry);
-        let img_actions = get_clipboard_history_context_actions(&img_entry);
-        assert!(img_actions.len() > text_actions.len());
+        crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+        crate::actions::clipboard_inventory::assert_standard_actions(&img_entry);
     }
 
     // ─────────────────────────────────────────────
@@ -10107,7 +10100,7 @@ mod from_dialog_builtin_action_validation_tests_29 {
     // =============================================================================
 
     #[test]
-    fn cat29_04_clipboard_text_action_count_cross_platform() {
+    fn cat29_04_clipboard_text_action_inventory_cross_platform() {
         let entry = ClipboardEntryInfo {
             id: "1".into(),
             content_type: ContentType::Text,
@@ -10116,17 +10109,11 @@ mod from_dialog_builtin_action_validation_tests_29 {
             image_dimensions: None,
             frontmost_app_name: None,
         };
-        let actions = get_clipboard_history_context_actions(&entry);
-        // Cross-platform: paste, copy, keep_open, share, attach_to_ai, pin, keep_in_today, save_snippet, save_file, delete, delete_multiple, delete_all = 12
-        // macOS adds: quick_look = +1 = 13
-        #[cfg(target_os = "macos")]
-        assert_eq!(actions.len(), 14);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(actions.len(), 12);
+        crate::actions::clipboard_inventory::assert_standard_actions(&entry);
     }
 
     #[test]
-    fn cat29_04_clipboard_image_action_count_cross_platform() {
+    fn cat29_04_clipboard_image_action_inventory_cross_platform() {
         let entry = ClipboardEntryInfo {
             id: "2".into(),
             content_type: ContentType::Image,
@@ -10135,14 +10122,7 @@ mod from_dialog_builtin_action_validation_tests_29 {
             image_dimensions: Some((640, 480)),
             frontmost_app_name: None,
         };
-        let actions = get_clipboard_history_context_actions(&entry);
-        // Image vs text: +ocr, -save_snippet (snippet is text-only)
-        // macOS additionally adds: open_with, annotate_cleanshot, upload_cleanshot (quick_look is
-        // on both text and image), so macOS image = text(13) - 1 + 4 = 16
-        #[cfg(target_os = "macos")]
-        assert_eq!(actions.len(), 17);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(actions.len(), 12);
+        crate::actions::clipboard_inventory::assert_standard_actions(&entry);
     }
 
     // =============================================================================

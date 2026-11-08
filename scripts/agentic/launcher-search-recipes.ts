@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { OwnedEvaluationClient, EvaluationContractError, OWNED_SEARCH_CACHE_SOURCES, isOwnedSearchSourceCacheReadiness, type OwnedSearchSourceCacheReadiness, type OwnedAction, type SearchProviderObservation, type SearchProviderRun, type SearchFixtureObservation, type SearchFixturePreparation, type SearchSourcePlan, type ScheduledCapture, type PixelProbeResult, type OwnedFrameCapture, type OwnedCopySinkObservation, type OwnedFrameCursor } from "../devtools/lib/owned-evaluation.ts";
 import { DriverCommandRefused, DriverProtocolError, DriverLifecycleError, unknownOwnedCleanup, type Json } from "../devtools/driver.ts";
 import type { AutomationInstance, AutomationTargetSnapshot } from "../devtools/lib/target-identity.ts";
@@ -46,7 +47,7 @@ export interface SearchObservation {
   dispatch?: SearchDispatchObservation | null;
 }
 interface SearchSnapshot { state: Json; elements: Json; search: SearchObservation; frame?: OwnedFrameCapture }
-export interface SearchRuntime { client: OwnedEvaluationClient; target: AutomationInstance; safety: Json }
+export interface SearchRuntime { client: OwnedEvaluationClient; target: AutomationInstance; safety: Json; savePointFrame?: (ordinal: number, frame: OwnedFrameCapture) => void }
 export interface SearchOrderReceipt { key: string; order: string; fingerprint: string; expectedOrders: readonly string[] }
 interface SearchCaseEvidence {
   phases: Json[]; actions: Json[]; orderComparisons: SearchOrderReceipt[];
@@ -649,7 +650,11 @@ class SearchRecipe {
     if (state.windowVisible !== false) throw new EvaluationContractError("hidden-window-required");
     const snapshot = { state, elements, search: state.searchObservation as SearchObservation };
     this.latest = snapshot;
-    requireIssues(searchObservationIssues(snapshot.search, elements));
+    const consistency=searchObservationIssues(snapshot.search,elements);
+    if(consistency.length) this.record(`${id}:observation-mismatch`,{issues:consistency,stateOwner:identity(state),elementsOwner:elements.targetIdentity,
+      hostedView:state.oneWindow?.view,declared:snapshot.search.selectedSemanticId,marked:collectorRows(elements).filter(r=>r.selected).map(rowId),
+      dispatch:snapshot.search.dispatch,copySink:state.copySink});
+    requireIssues(consistency);
     this.assert(`${id}:collector-version`, elements.projectionVersion === 2);
     const trace = state.frameEvidence;
     const completed = this.completedFrames(trace, id);
@@ -666,7 +671,9 @@ class SearchRecipe {
     if (observationRef !== undefined) this.record(id, { observationRef, reusedObservation: true, providerRuns: [], providerRunsAreChanges: true, completedFrames: [] });
     else {
       const phaseIndex = this.evidence.phases.length;
-      const noteSubtitles = snapshot.search.committedRows.filter(row => row.stableKey.startsWith("note/")).map(row => ({
+      // The empty-launcher pinned group deliberately reads “Pinned note”.
+      // Its cards do not render an updated-at timestamp; typed note results do.
+      const noteSubtitles = snapshot.search.committedRows.filter(row => snapshot.search.computedInput.trim() !== '' && row.stableKey.startsWith("note/")).map(row => ({
         semanticId: row.semanticId, value: elements.elements.find((element: Json) => rowId(element) === row.semanticId)?.content?.value ?? null }));
       const expectedNoteSubtitleFingerprint = state.searchProviders.expectedNoteSubtitleFingerprint;
       if (noteSubtitles.length && (typeof expectedNoteSubtitleFingerprint !== "string" || !/^sha256:[a-f0-9]{64}$/.test(expectedNoteSubtitleFingerprint))) {
@@ -1087,30 +1094,46 @@ async function filesRecipe(recipe: SearchRecipe): Promise<void> {
     } else {
       recipe.assert("completion-time-visible-policy", terminal.publicationPolicy === "visible");
       recipe.assert("file-rows-published", after.state.mainWindowPreflight.visibleResults.some((row: Json) => row.role === "rootFile") && after.search.resultRevision > before.search.resultRevision);
+      if (recipe.contract.id === 'explicit-files-publish') {
+        const offered=before.search.committedRows.filter(row=>row.activatable);
+        const moved=offered.filter(row=>!after.search.committedRows.some(newRow=>newRow.semanticId===row.semanticId && newRow.groupedIndex===row.groupedIndex && newRow.selectableOrdinal===row.selectableOrdinal));
+        recipe.record('explicit-file-offers',{offered:offered.length, moved:moved.map(r=>r.semanticId)});
+        recipe.assert('explicit-file-offers-stay-in-place', moved.length===0);
+      }
     }
   }
 }
 
 async function pendingQueryRecipe(recipe: SearchRecipe): Promise<void> {
   for (const source of recipe.contract.providers) {
-    await recipe.prepare(); await recipe.input(recipe.plan(source).input);
+    await recipe.prepare();
+    // Plain launcher words now commit locally on the key event (covered by the
+    // aim suite). Exercise a real coalesced scope here, not an artificial delay.
+    const words = `${source}: ${recipe.plan(source).input}`;
+    await recipe.input(words);
     const old = await awaitWork(recipe, source); const before = recipe.latest;
-    const pending = await recipe.input(`${recipe.plan(source).input}x`, "gpui-text", false);
+    const pending = await recipe.input(`${words}x`, "gpui-text", false);
     recipe.assert("controlled-coalescer", pending.search.pending && !sameQuery(pending.search.query, pending.search.computedQuery));
     recipe.assert("pending-keeps-painted-selection", pending.search.selectedSemanticId === before.search.selectedSemanticId);
     const pendingFrame = await recipe.capture("pending-highlight-retained");
     recipe.assert("pending-highlight-retained", pendingFrame.search.pending && pendingFrame.search.selectedSemanticId === before.search.selectedSemanticId);
     if (recipe.contract.id === "query-aba") {
-      await recipe.input(recipe.plan(source).input, "gpui-text", false);
+      await recipe.input(words, "gpui-text", false);
       recipe.assert("aba-intent-distinct", recipe.latest.search.query.revision > before.search.query.revision && recipe.latest.search.rawInput === before.search.rawInput);
     } else {
       let refusal: string | undefined; let actionReceipt: Json | undefined;
       try { actionReceipt = (await recipe.action({ type: "key", key: "enter" })).actionReceipt; }
       catch (error) { if (!(error instanceof DriverCommandRefused)) throw error; refusal = error.code; }
       const dispatched = await recipe.observe("raw-query-enter-flushed");
+      // Applying the coalesced input while rejecting stale Return is itself
+      // a state change, not activation. Inspect the dispatch, sink and owner:
+      // an omitted last action alone would not prove the old result didn't run.
       recipe.assert("enter-uses-current-query", !dispatched.search.pending && sameQuery(dispatched.search.query, pending.search.query) &&
-        sameQuery(dispatched.search.query, dispatched.search.computedQuery) && dispatchBindingIssues(dispatched.search).length === 0 &&
-        (dispatched.search.dispatch !== null || Boolean(refusal) || actionReceipt?.effect?.kind === "noOp"));
+        sameQuery(dispatched.search.query, dispatched.search.computedQuery) && dispatched.search.dispatch === null &&
+        digest(dispatched.state.copySink ?? null)===digest(pendingFrame.state.copySink ?? null) &&
+        digest(dispatched.state.oneWindow?.lastRun ?? null)===digest(pendingFrame.state.oneWindow?.lastRun ?? null) &&
+        identity(dispatched.state).surfaceGeneration===identity(pendingFrame.state).surfaceGeneration &&
+        (Boolean(refusal) || ['noOp','stateChanged'].includes(actionReceipt?.effect?.kind)));
       recipe.record("raw-query-dispatch", { source, queryBefore: before.search.query, requestedQuery: pending.search.query,
         dispatch: dispatched.search.dispatch, refusal, actionReceipt });
     }
@@ -1274,13 +1297,72 @@ async function sentenceTypingRecipe(recipe: SearchRecipe): Promise<void> {
     completedWorkers: recipe.runs().filter(run => releasedWorkers.has(run.id)).map(run => ({ id: run.id, source: run.source, state: run.state })) });
 }
 
+// A settled provider can feed the full results without displacing a painted shortlist.
+// Enter that view through its observed action before exercising a specific provider
+// row or a deep scrollbar. Do not treat a Jev slot or 'See all' as a provider hit.
+async function expandResultsIfOffered(recipe: SearchRecipe): Promise<SearchSnapshot> {
+  const current = await recipe.observe('before-expand-results', true);
+  const row = current.search.committedRows.find(r => r.stableKey === `one-window/all-results:${current.search.rawInput}` && r.activatable);
+  if (!row) return current;
+  await recipe.action({type:'select', semanticId:row.semanticId, submit:true});
+  const full = await recipe.capture('opened-full-results');
+  if (full.state.oneWindow?.view !== 'all-results' || full.search.rawInput !== current.search.rawInput)
+    throw new EvaluationContractError('full-results-view-not-opened');
+  return full;
+}
+
+async function stationaryReplacementRecipe(recipe: SearchRecipe): Promise<void> {
+  await recipe.prepare();await recipe.input(`tabs: ${recipe.plan('tabs').input}`);
+  const held=await awaitWork(recipe,'tabs');await recipe.release([held],'before-resting-pointer');
+  const first=recipe.latest.search.committedRows.find(r=>r.stableKey.startsWith('browser-tab/')&&r.activatable);
+  if(!first)throw new EvaluationContractError('missing-capability:stationary-original');
+  await recipe.anchor(first.selectableOrdinal!);
+  const bindings=(f:OwnedFrameCapture)=>f.frameEvidence?.paintBindings?.filter((b:Json)=>b.kind==='mainSearchRow'&&b.visibleBounds?.height>=10)??[];
+  const seen=recipe.runtime.savePointFrame ? await recipe.request(()=>recipe.client.captureFrame(recipe.target,true)) : recipe.lastFrame!;
+  const original=bindings(seen).find((b:Json)=>b.id===first.semanticId)?.visibleBounds;
+  if(!original)throw new EvaluationContractError('missing-capability:stationary-original-point');
+  const x=original.x+original.width/2, y=original.y+original.height/2;
+  recipe.runtime.savePointFrame?.(0,seen);
+  await recipe.pointer('mouseMove',first.semanticId,seen);
+  const aim=(await recipe.request(()=>recipe.client.inspect(recipe.target))).searchObservation?.pointerAim;
+  recipe.assert('pointer-aim-bound-before-replacement',aim?.semanticId===first.semanticId && aim?.current===true);
+  const next=await followupSource(recipe,'tabs',held.id);
+  const replaced=recipe.runtime.savePointFrame ? await recipe.request(()=>recipe.client.captureFrame(recipe.target,true)) : recipe.lastFrame!;
+  recipe.runtime.savePointFrame?.(1,replaced);
+  const target=bindings(replaced).find((b:Json)=>{const r=b.visibleBounds;return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;});
+  recipe.record('resting-point-after-replacement',{x,y,original:first.semanticId,occupant:target?.id??null});
+  if(next.search.committedRows.some(r=>r.semanticId===first.semanticId&&r.activatable))throw new EvaluationContractError('fixture-did-not-withdraw-original');
+  const click=async(f:OwnedFrameCapture,atX:number,atY:number)=>recipe.action({type:'gpuiEvent',frame:f.frame,event:{type:'mouseClick',button:'left',x:atX,y:atY}},f.frame.target);
+  // Real, current frame; the user's point is the old point. A stale-frame
+  // protocol refusal alone would prove nothing about the application.
+  const replacementFrame=await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));
+  await recipe.request(()=>recipe.client.act(recipe.target,{type:'gpuiEvent',frame:replacementFrame.frame,event:{type:'mouseMove',x,y}},replacementFrame.frame.target));
+  const unretargeted=(await recipe.request(()=>recipe.client.inspect(recipe.target))).searchObservation.pointerAim;
+  recipe.assert('same-point-event-is-not-motion',unretargeted?.semanticId===first.semanticId && unretargeted?.current===false);
+  await click(await recipe.request(()=>recipe.client.captureFrame(recipe.target,false)),x,y);
+  const clicked=(await recipe.request(()=>recipe.client.inspect(recipe.target))).searchObservation as SearchObservation;
+  recipe.record('original-point-clicked',{selected:clicked.selectedSemanticId,dispatch:clicked.dispatch?.status??null});
+  if(recipe.runtime.savePointFrame) recipe.runtime.savePointFrame(2,await recipe.request(()=>recipe.client.captureFrame(recipe.target,true)));
+  recipe.assert('stationary-withdrawal-is-inert',clicked.selectedSemanticId===next.search.selectedSemanticId && digest(clicked.dispatch)===digest(next.search.dispatch));
+  const other=bindings(recipe.lastFrame!).find((b:Json)=>b.id!==clicked.selectedSemanticId && clicked.committedRows.some(r=>r.semanticId===b.id && r.activatable));
+  if(!other)throw new EvaluationContractError('missing-capability:fresh-pointer-control');
+  const q=other.visibleBounds, px=q.x+q.width*.35,py=q.y+q.height/2;
+  let f=await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));
+  await recipe.action({type:'gpuiEvent',frame:f.frame,event:{type:'mouseMove',x:px,y:py}},f.frame.target);
+  f=await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));await click(f,px,py);
+  recipe.assert('fresh-pointer-can-choose',(await recipe.request(()=>recipe.client.inspect(recipe.target))).searchObservation.selectedSemanticId===other.id);
+  if(recipe.runtime.savePointFrame) recipe.runtime.savePointFrame(3,await recipe.request(()=>recipe.client.captureFrame(recipe.target,true)));
+}
+
 async function changingRowsRecipe(recipe: SearchRecipe): Promise<void> {
   for (const source of recipe.contract.providers) {
     await recipe.prepare(); await recipe.input(recipe.plan(source).input);
     const beforeKeys = new Set(recipe.latest.search.committedRows.map(row => row.semanticId));
-    const initialRun = await awaitWork(recipe, source); const first = await recipe.release([initialRun], "initial-source-publication");
+    const initialRun = await awaitWork(recipe, source); await recipe.release([initialRun], "initial-source-publication");
+    const first = await expandResultsIfOffered(recipe);
     const initialKeys = new Set(first.search.committedRows.map(row => row.stableKey));
-    const candidate = first.search.committedRows.find(row => row.selectable && !beforeKeys.has(row.semanticId));
+    const candidate = first.search.committedRows.find(row => row.selectable && !beforeKeys.has(row.semanticId) &&
+      row.stableKey.startsWith(source === 'tabs' ? 'browser-tab/' : 'note/'));
     if (!candidate) throw new EvaluationContractError("missing-capability:refresh-anchor");
     await recipe.anchor(candidate.selectableOrdinal!);
     const before = recipe.latest; const anchor = selected(before.search)!;
@@ -1288,11 +1370,24 @@ async function changingRowsRecipe(recipe: SearchRecipe): Promise<void> {
     const same = after.search.committedRows.find(row => row.stableKey === anchor.stableKey);
     if (recipe.contract.id === "selected-row-removal") {
       recipe.assert("anchor-removed-no-fallback", !same && after.search.reconciliationReason === "anchor_removed" && !selected(after.search));
-      try { await recipe.action({ type: "key", key: "enter" }); }
-      catch (error) { if (!(error instanceof DriverCommandRefused)) throw error; }
+      let inert = false;
+      try { inert = (await recipe.action({ type: 'key', key: 'enter' })).actionReceipt?.effect?.kind === 'noOp'; }
+      catch (error) { if (!(error instanceof DriverCommandRefused)) throw error; inert = true; }
       const entered = await recipe.observe("removed-target-enter");
-      recipe.assert("removed-target-enter-inert", !selected(entered.search) && entered.search.dispatch === null);
+      // Opening All results can leave its dispatch in history. A refused/no-op
+      // Return may clear that observation, but cannot publish a new command.
+      recipe.assert("removed-target-enter-inert", inert && !selected(entered.search) &&
+        (entered.search.dispatch === null || digest(entered.search.dispatch) === digest(after.search.dispatch)) &&
+        entered.state.oneWindow?.view === after.state.oneWindow?.view &&
+        identity(entered.state).surfaceGeneration === identity(after.state).surfaceGeneration);
       await recipe.refuse(() => recipe.client.act(recipe.target, { type: "select", semanticId: anchor.semanticId }, identity(before.state)), "old-target-refused");
+      const current = await recipe.observe('withdrawn-target-current-view');
+      await recipe.refuse(() => recipe.client.act(recipe.target,{type:'select',semanticId:anchor.semanticId},identity(current.state)),
+        'withdrawn-id-refused-in-current-view',['selection_not_found','row_not_found']);
+      const fresh = current.search.committedRows.find(r=>r.selectable && r.activatable && r.semanticId!==anchor.semanticId);
+      if (!fresh) throw new EvaluationContractError('missing-capability:replacement-selection-control');
+      await recipe.anchor(fresh.selectableOrdinal!);
+      recipe.assert('deliberate-selection-still-works', recipe.latest.search.selectedSemanticId===fresh.semanticId);
     } else if (recipe.contract.id === "metadata-same-identity") {
       recipe.assert("content-revision-advanced", Boolean(same) && same!.contentFingerprint !== anchor.contentFingerprint && after.search.resultRevision > before.search.resultRevision);
       recipe.assert("new-content-painted", recipe.lastFrame?.frameEvidence?.paintBindings?.some((binding: Json) => binding.id === same?.semanticId && binding.metadata?.contentFingerprint === same?.contentFingerprint));
@@ -1329,7 +1424,10 @@ async function normalizeSources(recipe: SearchRecipe, sources: readonly SearchPr
     }
     if (!held.length) {
       const final = await recipe.observe("normalized-final-ranking", complete(recipe.latest));
-      if (complete(final)) return final;
+      // Different arrivals can legitimately win different places in the
+      // committed shortlist. Compare the full available set, which the user
+      // can open explicitly, after verifying the intermediate shortlist.
+      if (complete(final)) return expandResultsIfOffered(recipe);
       continue;
     }
     await recipe.release(held, `normalized-current-source-publication-${drain}`);
@@ -1666,8 +1764,34 @@ async function sourceUnarmedRecipe(recipe: SearchRecipe): Promise<void> {
   recipe.assert("empty-source-unarmed", recipe.latest.search.selectedSemanticId === null && recipe.latest.search.committedRows.some(row => row.selectable) && recipe.latest.state.mainWindowPreflight.enterAction === null);
   await recipe.action({ type: "key", key: "down" }); await recipe.capture("source-first-down");
   recipe.assert("first-down-chooses-first", recipe.latest.search.selectedOrdinal === 0 && recipe.latest.search.selectionIntent.kind === "explicitAnchor");
+
+}
+async function spineFileHandoffRecipe(recipe: SearchRecipe): Promise<void> {
+  // The full-search handoff itself is an aimable row. Looking only at the
+  // order of the file hits misses a late Spotlight result moving that button.
+  await recipe.prepare('all-providers');const offered=await recipe.input(recipe.plan('spine').input);
+  const portal=offered.search.committedRows.find(row=>row.stableKey.includes('file-full-search')&&row.activatable);
+  if(!portal) throw new EvaluationContractError('missing-capability:visible-spine-file-handoff');
+  const rect=(f?:OwnedFrameCapture)=>f?.layout.components.find((c:Json)=>c.name==='list-row:'+portal.semanticId && c.measurementProvenance==='paint-time')?.visibleBounds;
+  const original=rect(recipe.lastFrame);if(!original?.height)throw new EvaluationContractError('unpainted-spine-file-handoff');
+  const held=await awaitWork(recipe,'spine');const published=await recipe.release([held],'spine-files-after-handoff');
+  const still=published.search.committedRows.find(row=>row.semanticId===portal.semanticId);
+  recipe.assert('spine-file-handoff-keeps-its-place',published.search.resultRevision>offered.search.resultRevision &&
+    still?.groupedIndex===portal.groupedIndex && still.selectableOrdinal===portal.selectableOrdinal && still.contentFingerprint===portal.contentFingerprint &&
+    digest(rect(recipe.lastFrame))===digest(original));
 }
 async function calculatorRecipe(recipe: SearchRecipe): Promise<void> {
+  // A real held explicit search exposes a status reservation, not another
+  // selectable ordinal. An attempted semantic submit must leave the owner,
+  // selection and dispatch unchanged. No vacuous check over an empty set.
+  await recipe.prepare('files-explicit'); await recipe.input(recipe.prepared.suggestedInput);
+  await awaitWork(recipe,'files');
+  const pending=await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));
+  const status=pending.elements.elements.find((e:Json)=>e.role==='status' && e.kind==='sourceStatus');
+  if(!status) throw new EvaluationContractError('missing-capability:pending-source-status');
+  await recipe.refuse(()=>recipe.client.act(recipe.target,{type:'select',semanticId:rowId(status),submit:true},pending.frame.target),'reserved-status-submit-refused',['selection_not_found','selection_not_activatable']);
+  const unchanged=await recipe.observe('reserved-status-refused');
+  recipe.assert('reserved-slots-inert',status.selectable===false && status.selected===false && !unchanged.search.committedRows.some(r=>r.semanticId===rowId(status)) && unchanged.search.selectedSemanticId===pending.state.searchObservation.selectedSemanticId && unchanged.search.dispatch===null);
   await recipe.prepare("eligibility"); await recipe.input(recipe.prepared.suggestedInput, "gpui-keyboard");
   const oldValidation = await awaitWork(recipe, "validation");
   await recipe.release([await awaitWork(recipe, "scripts")], "eligibility-script-corpus");
@@ -1692,7 +1816,7 @@ async function calculatorRecipe(recipe: SearchRecipe): Promise<void> {
   await recipe.prepare("eligibility");
   await recipe.input("2+2", "gpui-keyboard");
   const calculator = selected(recipe.latest.search);
-  recipe.assert("calculator-subject", calculator?.subjectKind === "calculator" && recipe.latest.state.mainWindowPreflight.enterAction?.kind === "copyCalculator");
+  recipe.assert("calculator-subject", calculator?.subjectKind === "calculator" && recipe.latest.state.mainWindowPreflight.enterAction?.kind === "showCalculatorAnswer" && recipe.latest.state.mainWindowPreflight.enterAction?.label==='Show 4');
   recipe.assert("navigation-count-preflight-paint-submit-agree", recipe.latest.state.mainWindowPreflight.selectedResultKey === calculator?.stableKey &&
     paintBindingIssues(recipe.latest.search, recipe.lastFrame?.frameEvidence?.paintBindings).length === 0);
   const before = recipe.latest;
@@ -1701,13 +1825,30 @@ async function calculatorRecipe(recipe: SearchRecipe): Promise<void> {
   let refusal: string | undefined; let actionReceipt: Json | undefined;
   try { actionReceipt = (await recipe.action({ type: "key", key: "enter" })).actionReceipt; }
   catch (error) { if (!(error instanceof DriverCommandRefused)) throw error; refusal = error.code; }
-  const completed = await recipe.observe("calculator-effect-completion");
-  const dispatch = completed.search.dispatch;
+  // An answer replaces the launcher list. The retained search observation is
+  // dispatch history, not a claim that its old selected row is still on screen.
+  const answer = await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));
+  const dispatch = answer.state.searchObservation?.dispatch;
   recipe.assert("navigation-count-preflight-paint-submit-agree", dispatchBindingIssues({ ...before.search, dispatch }).length === 0 &&
-    dispatch?.status === "completed" && dispatch.reason === null && actionReceipt?.dispatchCompleted === true && !refusal);
+    dispatch?.status === "completed" && dispatch.reason === null && actionReceipt?.dispatchCompleted === true && !refusal &&
+    answer.state.oneWindow?.view==='answer' && answer.state.oneWindow.enter?.label===`Copy ${copiedText}` &&
+    digest(answer.state.copySink??null)===digest(before.state.copySink??null));
+  await recipe.refuse(()=>recipe.client.act(recipe.target,{type:'select',semanticId:calculator!.semanticId,submit:true},answer.frame.target),
+    'covered-calculator-row-refused',['selection_not_found','main_menu_covered_by_view']);
+  let current=await recipe.request(()=>recipe.client.inspect(recipe.target));
+  const readyBy=performance.now()+1500;
+  while(current.oneWindow?.enterArmed && performance.now()<readyBy) {
+    await Bun.sleep(40);await recipe.advance(40);
+    current=await recipe.request(()=>recipe.client.inspect(recipe.target));
+  }
+  if(current.oneWindow?.view!=='answer' || current.oneWindow?.enterArmed || current.oneWindow?.enter?.label!==`Copy ${copiedText}`)
+    throw new EvaluationContractError('calculator-copy-not-armed');
+  const copied=await recipe.request(()=>recipe.client.act(recipe.target,{type:'key',key:'enter'},identity(current)));
+  const completed=await recipe.request(()=>recipe.client.captureFrame(recipe.target,false));
   for (const issue of copySinkIssues(before.state.copySink, completed.state.copySink, copiedText)) recipe.assert(`calculator:${issue}`, false);
   recipe.record("calculator-effect-completion", { dispatch, actionReceipt, refusal, copySinkBefore: before.state.copySink,
-    copySink: completed.state.copySink, preflight: before.state.mainWindowPreflight.enterAction });
+    copySink: completed.state.copySink, preflight: before.state.mainWindowPreflight.enterAction, answerEnter:answer.state.oneWindow?.enter, copyAction:copied.actionReceipt,
+    afterCopyView:completed.state.oneWindow?.view, afterCopyRun:completed.state.oneWindow?.lastRun });
 }
 function viewportFingerprint(snapshot: SearchSnapshot): string {
   const scroll = snapshot.state.mainListScroll;
@@ -1716,13 +1857,41 @@ function viewportFingerprint(snapshot: SearchSnapshot): string {
 }
 async function scrollRecipe(recipe: SearchRecipe): Promise<void> {
   for (const deliberate of recipe.contract.selectionIntent === "both" ? [false, true] : [true]) {
-    await recipe.prepare(); await recipe.input(recipe.plan("tabs").input);
+    await recipe.prepare();
+    // An unscoped search intentionally caps passive browser results, even in
+    // All results. Explicitly request the source whose deep list we scroll.
+    const query = `tabs: ${recipe.plan('tabs').input}`;
+    await recipe.input(query);
     const run = await awaitWork(recipe, "tabs"); await recipe.release([run], "deep-list-initial");
+    if (recipe.latest.search.committedRows.filter(row => row.selectable).length <= 10)
+      throw new EvaluationContractError('deep-list-fixture-did-not-publish-scrollable-rows');
     if (deliberate) await recipe.anchor(Math.min(8, recipe.latest.search.committedRows.filter(row => row.selectable).length - 1));
     const before = recipe.latest;
     const scroll = async (scrollbar: boolean) => {
       const selectionBefore = recipe.latest.search;
-      const frame = recipe.lastFrame!;
+      // Pixel grading and trace acknowledgements can outlive a transient thumb's
+      // presented frame. Acquire its actual hit geometry immediately before the
+      // first dispatch. No retry of a click or fabricated target generation.
+      if (scrollbar || deliberate) {
+        // A keyboard reveal can start the same thumb animation before a wheel.
+        // The appearance transition invalidates coordinates even though its
+        // viewport is unchanged. Use the natural visible hold, not a freeze,
+        // stale frame, or click retry. The next capture must still paint it.
+        // Read-only getState pins the search fixture's scheduler; repeated
+        // equal generation reads do not prove the animation is finished. Pump
+        // the real paint path through its 300ms entrance (no provider release)
+        // and require the track/thumb plus the same viewport in the action frame.
+        const started=performance.now();
+        while(performance.now()-started<350) {
+          await Bun.sleep(35);
+          await recipe.request(()=>recipe.client.frame(recipe.target));
+        }
+      }
+      const frame = await recipe.request(() => recipe.client.captureFrame(recipe.target, false));
+      const current = frame.state.searchObservation as SearchObservation;
+      if (!sameQuery(current.query, selectionBefore.query) || current.selectedSemanticId !== selectionBefore.selectedSemanticId ||
+        current.resultRevision !== selectionBefore.resultRevision || current.viewportRevision !== selectionBefore.viewportRevision)
+        throw new EvaluationContractError('scroll-aim-changed-before-dispatch');
       const binding = frame.frameEvidence?.paintBindings?.find((binding: Json) => scrollbar ? binding.kind === "scrollbar" && binding.id === "launcher-main-scrollbar:vertical:track" : binding.kind === "mainSearchRow" && binding.visibleBounds?.width > 0 && binding.visibleBounds?.height > 0);
       const bounds = binding?.visibleBounds;
       if (!bounds || bounds.width <= 0 || bounds.height <= 0) throw new EvaluationContractError("missing-capability:scroll-paint-geometry");
@@ -1731,7 +1900,9 @@ async function scrollRecipe(recipe: SearchRecipe): Promise<void> {
         const thumb = frame.frameEvidence?.paintBindings?.find((binding: Json) => binding.kind === "scrollbar" && binding.id === "launcher-main-scrollbar:vertical:thumb");
         if (!thumb?.visibleBounds) throw new EvaluationContractError("missing-capability:scrollbar-thumb-paint");
         const targetY = thumb.visibleBounds.y + thumb.visibleBounds.height < bounds.y + bounds.height - 4 ? bounds.y + bounds.height - 2 : bounds.y + 2;
-        await recipe.action({ type: "gpuiEvent", frame: frame.frame, event: { type: "mouseClick", button: "left", x, y: targetY } }, frame.frame.target);
+        recipe.record('scrollbar-point-bound',{track:bounds,thumb:thumb.visibleBounds,target:frame.frame.target,viewport:frame.state.mainListScroll});
+        try { await recipe.action({ type: "gpuiEvent", frame: frame.frame, event: { type: "mouseClick", button: "left", x, y: targetY } }, frame.frame.target); }
+        catch(error){const actual=await recipe.request(()=>recipe.client.inspect(recipe.target));recipe.record('scrollbar-click-refused',{actual:identity(actual), viewport:actual.mainListScroll}); throw error;}
       }
       else await recipe.action({ type: "gpuiEvent", frame: frame.frame, event: { type: "scrollWheel", x, y, deltaX: 0, deltaY: -180, phase: "moved" } }, frame.frame.target);
       await recipe.capture(scrollbar ? "scrollbar-scrolled" : "wheel-scrolled");
@@ -1752,15 +1923,15 @@ async function scrollRecipe(recipe: SearchRecipe): Promise<void> {
         return pending;
       };
       const pending = await requestReveal("reveal-ticket-observed");
-      const nextInput = recipe.plan("tabs").input.toUpperCase();
-      if (nextInput === recipe.plan("tabs").input) throw new EvaluationContractError("missing-capability:scrollable-query-transition");
+      const nextInput = `tabs: ${recipe.plan('tabs').input.toUpperCase()}`;
+      if (nextInput === query) throw new EvaluationContractError("missing-capability:scrollable-query-transition");
       await recipe.input(nextInput, "gpui-text", false);
       await recipe.advance(25); await recipe.capture("new-query-before-old-reveal");
       const newQuery = recipe.latest;
       recipe.assert("scrollable-new-query-committed", !newQuery.search.pending && !sameQuery(pending.search.query, newQuery.search.query) && newQuery.search.committedRows.filter(row => row.selectable).length > 10);
       await recipe.advance(250); await recipe.observe("old-reveal-retired");
       recipe.assert("old-reveal-cannot-scroll-new-query", viewportFingerprint(newQuery) === viewportFingerprint(recipe.latest) && !recipe.latest.state.mainListScroll.pendingReveal);
-      await recipe.input(recipe.plan("tabs").input);
+      await recipe.input(query);
       await requestReveal("wheel-reveal-ticket-observed");
       await scroll(false); const manual = recipe.latest;
       await recipe.advance(250); await recipe.observe("old-reveal-after-wheel");
@@ -1967,6 +2138,7 @@ export async function runSearchSchedule(runtime: SearchRuntime, contract: Search
       case "automatic-higher-arrival": case "keyboard-anchor-arrival": case "semantic-anchor-current-first":
       case "click-anchor-arrival": case "pointer-down-publication-up": case "same-input-noop": case "stale-agent-target":
         await arrivalRecipe(recipe); break;
+      case "stationary-point-replacement": await stationaryReplacementRecipe(recipe); break;
       case "publisher-orders": await providerOrdersRecipe(recipe); break;
       case "passive-budget": await passiveBudgetRecipe(recipe); break;
       case "raw-query-before-commit": case "query-aba": await pendingQueryRecipe(recipe); break;
@@ -1978,6 +2150,7 @@ export async function runSearchSchedule(runtime: SearchRuntime, contract: Search
       case "selected-row-removal": case "metadata-same-identity": case "same-count-replacement": await changingRowsRecipe(recipe); break;
       case "eligibility-calculator": await calculatorRecipe(recipe); break;
       case "source-unarmed-down": await sourceUnarmedRecipe(recipe); break;
+      case "spine-file-handoff": await spineFileHandoffRecipe(recipe); break;
       case "scroll-pending-refresh": case "late-reveal-retired": await scrollRecipe(recipe); break;
       case "preview-stale-completion": await previewRecipe(recipe); break;
       case "retired-window-lifetime":
@@ -2024,6 +2197,7 @@ export async function runSearchSchedule(runtime: SearchRuntime, contract: Search
 
 async function runtimeSafety(runtime: SearchRuntime): Promise<Json> {
   const { client, target } = runtime;
+  await client.frame(target); // complete startup effects before binding the first fixture control
   const command = async (control: { operation: "prepare"; scenario: string } | { operation: "advance"; milliseconds: number } | { operation: "release"; runIds: readonly number[] }) => {
     const state = await client.inspect(target);
     return client.design({ operation: "fixtureControl", target, expected: identity(state), control: { family: "search", ...control } });
@@ -2053,10 +2227,28 @@ async function runtimeSafety(runtime: SearchRuntime): Promise<Json> {
       Object.hasOwn(baseline.state.searchObservation, "preflight") || canonicalFrameJson(framePreflight) !== canonicalFrameJson(canonicalPreflight))
     throw new EvaluationContractError("canonical-preflight-observation-required");
   let missingNotification: string | undefined;
-  try { await client.captureFrame(target, false, { expected: baseline.frame.target, afterFrameGeneration: baseline.frame.target.frameGeneration,
-    afterNotificationEpoch: baseline.frameEvidence!.notificationEpoch }); }
-  catch (error) { if (!(error instanceof DriverCommandRefused)) throw error; missingNotification = error.code; }
-  if (missingNotification !== "scheduled_frame_notification_missing") throw new EvaluationContractError("missing-frame-negative-unexpected-result");
+  let quietBaseline=baseline;
+  // A mounted launcher may still paint a real status or catalogue notification.
+  // Advance only from an independently newer scheduled frame. A positive frame
+  // never proves the negative; the exact missing-frame refusal is still required.
+  for(let sample=0; sample<4; sample++) {
+    try {
+      const delivered=await client.captureFrame(target,false,{expected:quietBaseline.frame.target,
+        afterFrameGeneration:quietBaseline.frame.target.frameGeneration, afterNotificationEpoch:quietBaseline.frameEvidence!.notificationEpoch});
+      if(delivered.frameEvidence?.mode!=='scheduled' ||
+          !(delivered.frameEvidence.notificationEpoch>quietBaseline.frameEvidence!.notificationEpoch) ||
+          !(delivered.frame.target.frameGeneration>quietBaseline.frame.target.frameGeneration) ||
+          delivered.state.inputValue!==baseline.state.inputValue || delivered.frame.target.surfaceGeneration!==baseline.frame.target.surfaceGeneration)
+        throw new EvaluationContractError('missing-frame-negative-invalid-positive');
+      quietBaseline=delivered;
+    } catch(error) {
+      if(!(error instanceof DriverCommandRefused)) throw error;
+      missingNotification=error.code;
+      break;
+    }
+  }
+  if(missingNotification!=='scheduled_frame_notification_missing')
+    throw new EvaluationContractError(missingNotification?'missing-frame-negative-unexpected-refusal':'missing-frame-negative-no-quiet-interval');
   const cursorBefore = await client.inspect(target);
   const frameCursor: OwnedFrameCursor = { traceGeneration: cursorBefore.frameEvidence.traceGeneration,
     afterFrameGeneration: cursorBefore.frameEvidence.latestFrameGeneration };
@@ -2218,6 +2410,13 @@ export async function runSearchJourney(reference: ArtifactReference, claim: Outp
       if (catalog.searchFixtures?.fixtureId !== SEARCH_FIXTURE_ID || catalog.searchFixtures.version !== 1 || SEARCH_PROVIDERS.some(source => !catalog.searchFixtures!.providers.includes(source)))
         throw new EvaluationContractError("missing-capability:complete-search-fixture-catalog");
       const runtime: SearchRuntime = { client, target: await client.mount(SEARCH_FIXTURE_ID), safety: { id: `search-runtime-${shard.index}` } };
+      if(options.caseId==='stationary-point-replacement' && shard.index===0) {
+        const output=join(claim.root,'point-frames');mkdirSync(output,{mode:0o700});
+        runtime.savePointFrame=(ordinal,frame)=>{
+          const png=frame.snapshot.capture?.pngBase64;if(!png)throw new EvaluationContractError('missing-point-proof-pixels');
+          writeFileSync(join(output,`${String(ordinal).padStart(2,'0')}.png`),Buffer.from(png,'base64'),{flag:'wx',mode:0o600});
+        };
+      }
       runtime.safety = await runtimeSafety(runtime); effects.push(runtime.safety);
       observedReceivedOutputBytesAfterSafety = client.driver.observedReceivedOutputBytes;
       for (const schedule of shard.schedules) {

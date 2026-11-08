@@ -48,7 +48,7 @@ impl ScriptListApp {
         }
         self.main_menu_committed_rows()
             .iter()
-            .find(|row| row.semantic_id == semantic_id && row.eligibility.selectable)
+            .find(|row| row.semantic_id == semantic_id && row.eligibility.selectable && !row.stale)
     }
 }
 

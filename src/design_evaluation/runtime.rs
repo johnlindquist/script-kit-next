@@ -594,6 +594,8 @@ impl Evaluator {
                             main_fixtures::mount_main_overlay_fixture(app, fixture_id, window, cx)
                         })?,
                         "prompt" => entity.update(cx, |app, cx| {
+                            app.current_script_subject =
+                                prompt_fixtures::local_script_context(fixture_id)?;
                             let seed =
                                 prompt_fixtures::prompt_fixture_seed(fixture_id, &app.theme)?;
                             app.mount_prompt_seed(seed, window, cx).map(|_| ())
@@ -1065,11 +1067,13 @@ impl Evaluator {
             capture_render_window_on_gpui_thread(&request, &mut self.cx.app.borrow_mut())
                 .map_err(|error| anyhow::anyhow!(error.error_code()))?;
         let recording = if record_image == Some(true) {
-            Some(crate::computer_use::owned_render_capture::record_owned_frame(
-                &frame,
-                &self.bootstrap.root,
-                &mut self.cx.app.borrow_mut(),
-            )?)
+            Some(
+                crate::computer_use::owned_render_capture::record_owned_frame(
+                    &frame,
+                    &self.bootstrap.root,
+                    &mut self.cx.app.borrow_mut(),
+                )?,
+            )
         } else {
             None
         };
@@ -1206,7 +1210,14 @@ impl Evaluator {
                 record_image,
                 scheduled,
                 frame_cursor,
-            } => self.capture_frame(request_id, &target, include_image, record_image, scheduled, frame_cursor),
+            } => self.capture_frame(
+                request_id,
+                &target,
+                include_image,
+                record_image,
+                scheduled,
+                frame_cursor,
+            ),
             DesignCommand::AcknowledgeFrames {
                 target,
                 expected,

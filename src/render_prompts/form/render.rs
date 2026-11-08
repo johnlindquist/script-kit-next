@@ -7,14 +7,14 @@ impl ScriptListApp {
         crate::components::emit_prompt_chrome_audit(
             &crate::components::PromptChromeAudit::minimal_list(
                 "render_prompts::form",
-                self.has_nonempty_sdk_actions(),
+                true,
             ),
         );
         let render_context = PromptRenderContext::new(self.theme.as_ref(), self.current_design);
         let theme = render_context.theme;
         let design_colors = render_context.design_colors;
         let design_typography = render_context.design_typography;
-        let has_actions = self.has_nonempty_sdk_actions();
+        let has_actions = true; // The form always owns Reset, even without SDK actions.
 
         // Get prompt ID and field count from entity for tracing
         let (prompt_id, prompt_type, field_count) = {

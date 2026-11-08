@@ -84,6 +84,17 @@ mod prompt_handler_message_tests {
     }
 
     #[test]
+    fn template_defaults_do_not_cross_the_originating_script_session() {
+        let raw = crate::protocol::Message::Template { id: "shared-id".into(), template: "{{host}}".into() };
+        let Some(PromptMessage::ShowTemplate { origin, .. }) = prompt_message_from_protocol_message(raw) else { panic!("template should convert"); };
+        assert_eq!(origin.resolve(Some(7), Some("/kit/current.ts")), Ok(None));
+        let source = || crate::prompts::TemplateDefaultsOrigin::Script { pid: 7, path: "/kit/a.ts".into() };
+        assert_eq!(source().resolve(Some(7), Some("/kit/a.ts")), Ok(Some("/kit/a.ts".into())));
+        assert!(source().resolve(Some(8), Some("/kit/a.ts")).is_err());
+        assert!(source().resolve(Some(7), Some("/kit/b.ts")).is_err());
+    }
+
+    #[test]
     fn fields_protocol_message_converts_to_show_fields_for_every_source() {
         fn assert_show_fields(source: PromptConversionSource) {
             let message = crate::protocol::Message::Fields {

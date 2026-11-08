@@ -61,6 +61,7 @@ impl ScriptListApp {
         // fires the highlighted action instead of the parent view's
         // enter arm (e.g., Agent Chat composer submit). Same applies to all
         // actions-popup navigation/activation keys across every host.
+        if matches!(key_lower.as_str(), "tab" | "space") && view.view_tab_key(&key_lower, &gpui::Modifiers { platform: has_cmd, shift: has_shift, alt: _has_alt, control: _has_ctrl, function: false }, window, ctx) { return DispatchOutcome::success(); }
         let mut actions_popup_consumed_key = false;
         if view.show_actions_popup {
             if let Some(host) = view.current_actions_host() {
@@ -128,6 +129,20 @@ impl ScriptListApp {
                 return DispatchOutcome::success();
             }
 
+            // Lockstep with the main window's Tab intercept (startup.rs): Tab in the naming
+            // prompt moves between the display name and the filename.
+            if key_lower == "tab" && !has_cmd && !_has_alt && !_has_ctrl && view.naming_prompt_tab(ctx) {
+                return DispatchOutcome::success();
+            }
+            // Lockstep with the main window's Tab intercept (startup.rs): Tab in a chat
+            // under the main input moves focus onto the conversation.
+            if key_lower == "tab"
+                && !has_cmd
+                && !has_shift
+                && view.chat_tab_to_transcript(window, ctx)
+            {
+                return DispatchOutcome::success();
+            }
             let sessionless_mini = view.current_script_pid.is_none()
                 && matches!(view.current_view, AppView::MiniPrompt { .. });
             match &view.current_view {
@@ -239,6 +254,8 @@ impl ScriptListApp {
                         // Mirrors the live ⌘1–3 arm in src/render_script_list/mod.rs.
                         let digit = key_lower.as_bytes()[0] - b'0';
                         view.one_window_key(sk_one_window::Key::CmdDigit(digit), ctx);
+                    } else if has_cmd && !has_shift && !_has_alt && !_has_ctrl && key_lower == "r" && view.maybe_restart_for_setup_row(ctx) {
+                        logging::log("STDIN", "SimulateKey: restart for selected permission");
                     } else if has_cmd
                         && !has_shift
                         && key_lower == "z"
@@ -1033,7 +1050,11 @@ impl ScriptListApp {
                     );
                     let is_brain_preview = id == BRAIN_MEMORY_PREVIEW_PROMPT_ID;
                     let entity_clone = entity.clone();
-                    if matches!(key_lower.as_str(), "enter" | "return" | "escape" | "esc") {
+                    if has_cmd && key_lower == "k" && !_has_alt && !_has_ctrl {
+                        view.dispatch_actions_toggle_for_current_view(window,ctx,"stdin_simulate_key_document");
+                    } else if !_has_alt && !_has_ctrl && entity_clone.update(ctx, |p,cx| p.review_key(&key_lower,has_cmd,window,cx)) {
+                        // Read-only selection and comments do not acknowledge the SDK document.
+                    } else if matches!(key_lower.as_str(), "enter" | "return" | "escape" | "esc") {
                         if is_brain_preview {
                             // Internal sessionless preview: close straight
                             // back to the launcher (mirrors the root
@@ -1278,7 +1299,9 @@ impl ScriptListApp {
                             editor.is_choice_popup_visible()
                         });
 
-                    if has_choice_popup {
+                    if has_cmd && !has_shift && !_has_alt && !_has_ctrl && key_lower == "k" {
+                        view.dispatch_actions_toggle_for_current_view(window, ctx, "stdin_simulate_key_editor_prompt");
+                    } else if has_choice_popup {
                         // Handle choice popup navigation
                         match key_lower.as_str() {
                             "up" | "arrowup" => {
@@ -1628,6 +1651,11 @@ impl ScriptListApp {
                         });
                     }
                 }
+                AppView::EmojiPickerView { filter, .. }
+                    if filter.is_empty() && matches!(key_lower.as_str(), "home" | "end")
+                        && !has_cmd && !has_shift && !_has_alt && !_has_ctrl => {
+                    view.move_emoji_to_edge(key_lower == "end", ctx);
+                }
                 AppView::EmojiPickerView { .. } if has_cmd && key_lower == "k" => {
                     // Mirrors the live GPUI handler at
                     // src/render_builtins/emoji_picker.rs:140-158 which
@@ -1734,7 +1762,34 @@ impl ScriptListApp {
                     // simulateKey path fell through to "unhandled_view" and
                     // the actions-cmdk-builtin-clipboard-history story could
                     // not be verified via stdin — actions dialog never opened.
-                    if crate::ui_foundation::is_key_escape(&key_lower)
+                    if view.clipboard_label_edit.is_some() && !has_cmd && !_has_ctrl {
+                        // Labelling: the input holds the label (lockstep with clipboard.rs).
+                        if crate::ui_foundation::is_key_enter(&key_lower)
+                            || crate::ui_foundation::is_key_escape(&key_lower)
+                        {
+                            view.finish_clipboard_label(
+                                crate::ui_foundation::is_key_enter(&key_lower),
+                                window,
+                                ctx,
+                            );
+                        } else {
+                            let mut text = view.gpui_input_state.read(ctx).value().to_string();
+                            let selected = view.gpui_input_state.read(ctx).selected_range();
+                            if !selected.is_empty() && selected.end <= text.len() {
+                                text.replace_range(selected, "");
+                            }
+                            if key_lower == "backspace" {
+                                text.pop();
+                            } else if key_lower == "space" {
+                                text.push(' ');
+                            } else if let Some(ch) = key_char {
+                                text.push_str(&if has_shift { ch.to_uppercase() } else { ch.to_string() });
+                            }
+                            let end = text.len();
+                            view.set_main_input_text_quietly(&text, end..end, window, ctx);
+                            ctx.notify();
+                        }
+                    } else if crate::ui_foundation::is_key_escape(&key_lower)
                         && !has_cmd
                         && !has_shift
                         && !_has_alt

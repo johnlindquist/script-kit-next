@@ -1,0 +1,38 @@
+{
+  "offline-current": {
+    "surface": "ScriptList",
+    "view": null,
+    "input": "slack",
+    "firstReading": "fresh",
+    "returnBlock": null,
+    "footerRunEnabled": true,
+    "semanticRunEnabled": true,
+    "runCaption": "Ask the model: “slack”",
+    "lastRunKey": null,
+    "parts": 0
+  },
+  "trailing-space": {
+    "surface": "ScriptList",
+    "view": null,
+    "input": "slack ",
+    "firstReading": "stale",
+    "returnBlock": "staleReading",
+    "footerRunEnabled": false,
+    "semanticRunEnabled": false,
+    "runCaption": "Ask the model: “slack”",
+    "lastRunKey": null,
+    "parts": 0
+  },
+  "fresh-without-repress": {
+    "surface": "ScriptList",
+    "view": null,
+    "input": "slack ",
+    "firstReading": "fresh",
+    "returnBlock": null,
+    "footerRunEnabled": true,
+    "semanticRunEnabled": true,
+    "runCaption": "Ask the model: “slack”",
+    "lastRunKey": null,
+    "parts": 0
+  }
+}

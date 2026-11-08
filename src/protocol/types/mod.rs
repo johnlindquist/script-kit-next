@@ -86,8 +86,8 @@ pub use design_evaluation::{
 pub use elements_actions_scriptlets::{
     ConversationSemanticAction, ConversationSemanticRole, ElementContentDescriptor,
     ElementContentKind, ElementEditorRuntimeInfo, ElementInfo, ElementStyleInfo, ElementType,
-    ProjectionQuality, ProjectionReason, ProtocolAction, RedactedElementContent, ScriptletData,
-    ScriptletMetadataData,
+    MainListSourceTiming, ProjectionQuality, ProjectionReason, ProtocolAction,
+    RedactedElementContent, ScriptletData, ScriptletMetadataData,
 };
 pub use grid_layout::{
     AppKitFidelityColor, AppKitFidelityImage, AppKitFidelityLayer, AppKitFidelityNode,

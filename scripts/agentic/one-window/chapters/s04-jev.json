@@ -97,6 +97,8 @@
   "key": "escape",
   "waitMs": 600
  },
+ {"name":"s2-caret-before-chip", "key":"cmd-left", "waitMs":160},
+ {"name":"s2-release-chip", "key":"backspace", "waitMs":200},
  {
   "name": "s3-00-have",
   "type": "have",

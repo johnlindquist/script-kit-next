@@ -2964,3 +2964,16 @@ mod tests {
         assert_eq!(doc.count, doc.templates.len());
     }
 }
+
+#[cfg(test)]
+mod combined_starter_tests {
+    #[test]
+    fn two_starters_make_one_script_with_both_bodies() {
+        let t = crate::mcp_resources::find_script_template("blank-starter+choice-list").expect("combined");
+        assert_eq!(t.title, "Blank Starter + Choice List");
+        assert_eq!(t.body_template.matches("export const metadata").count(), 1);
+        assert!(t.body_template.contains("// From the Blank Starter starter"));
+        assert!(t.body_template.contains("// From the Choice List starter"));
+        assert!(t.body_template.contains("await arg(\"Enter a value\")") && t.body_template.contains("await arg(\"Pick one\""));
+    }
+}

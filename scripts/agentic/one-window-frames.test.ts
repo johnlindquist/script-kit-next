@@ -1,7 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import { blankReadingMayFill } from './one-window/check-painted-query.ts';
+
+test('only a previously unclaimed, visibly empty Jev reservation may acquire a binding', () => {
+  const row={semanticId:'slot-at-6',stableKey:'jev/slot/0',sourceTiming:'reservedReading',groupedIndex:6,selectableOrdinal:4};
+  const blank={key:null,title:null,stale:false}, answer={key:'down:model',title:'Ask the model',stale:false};
+  expect(blankReadingMayFill(row,row,[blank],[answer],'chosen-local-command')).toBe(true);
+  expect(blankReadingMayFill(row,row,[blank],[answer],row.semanticId)).toBe(false); // the aim itself never transfers
+  expect(blankReadingMayFill(row,row,[answer],[answer],'other')).toBe(false); // an existing offer must retain its fingerprint
+  expect(blankReadingMayFill(row,row,[{...blank,stale:true}],[answer],'other')).toBe(false);
+  expect(blankReadingMayFill(row,{...row,groupedIndex:7},[blank],[answer],'other')).toBe(false);
+  expect(blankReadingMayFill(row,{...row,stableKey:'jev/slot/1'},[blank],[answer],'other')).toBe(false);
+  expect(blankReadingMayFill(row,row,[],[answer],'other')).toBe(false); // unavailable isn't observed empty
+});
 import {
   actionsForStep, compositeOver, contactSheet, cornerRadiusGuess, decodePngRgba, encodePngRgba, frameStem, leftEdgeBar,
-  MAIN_FRAMES_PER_RUNTIME, measureFrame, modeColor, parseKeySpec, parseSteps, planRuntimes, stepWaitMs, summarize, type RgbaImage,
+  MAIN_FRAMES_PER_RUNTIME, measureFrame, modeColor, parseKeySpec, parseSteps, planRuntimes, stepWaitMs, summarize, typedInputMatches, type RgbaImage,
 } from "./one-window-frames.ts";
 
 function solid(width: number, height: number, rgba: [number, number, number, number]): RgbaImage {
@@ -19,6 +32,17 @@ const paint = (name: string, x: number, y: number, width: number, height: number
 describe("steps", () => {
   const spec = [{ name: "empty" }, { name: "typed-sl", type: "sl" }, { name: "sentence", type: "a b", waitMs: 600 },
     { name: "cmdk", key: "cmd-k" }, { name: "esc", key: "escape" }, { name: "down", key: "down" }];
+
+  test('select-all replaces words but neither drops nor invents attachments', () => {
+    const step = parseSteps([{name:'chip',type:'summarize @selection for me',chipsFromType:['@selection']}])[0]!;
+    const state = {targetIdentity:{appViewVariant:'ScriptList'},inputValue:'summarize for me @clipboard @selection ',
+      oneWindow:{inputWords:'summarize for me',context:[{token:'@clipboard'},{token:'@selection'}]}};
+    expect(typedInputMatches(step,['@clipboard'],state)).toBe(true);
+    expect(typedInputMatches(step,[],state)).toBe(false);
+    expect(typedInputMatches(step,['@clipboard'],{...state,inputValue:'summarize @clipboard @selection '})).toBe(false);
+    expect(typedInputMatches(step,['@clipboard'],{...state,oneWindow:{...state.oneWindow,context:[]}})).toBe(false);
+    expect(() => parseSteps([{name:'chip',type:'summarize',chipsFromType:['@selection']}])).toThrow();
+  });
 
   test("parses the documented step list", () => {
     expect(parseSteps(spec).map(step => step.name)).toEqual(["empty", "typed-sl", "sentence", "cmdk", "esc", "down"]);

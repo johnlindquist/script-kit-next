@@ -1043,6 +1043,21 @@ pub fn get_entry_copy_count(id: &str) -> Option<i64> {
     .ok()
 }
 
+/// Check the original store ID at action time, without loading clipboard contents.
+/// An unavailable store gives the same lack of authority as a withdrawn entry.
+pub fn contains_entry(id: &str) -> bool {
+    let Ok(conn) = get_connection() else {
+        return false;
+    };
+    let Ok(conn) = conn.lock() else { return false };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE id = ?1)",
+        params![id],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
 /// Update OCR text for an entry (async OCR results)
 #[allow(dead_code)] // Used by downstream subtasks (OCR)
 pub fn update_ocr_text(id: &str, text: &str) -> Result<()> {

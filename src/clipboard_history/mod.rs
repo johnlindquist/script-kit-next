@@ -28,6 +28,12 @@ mod config;
 mod database;
 mod db_worker;
 mod exclusions;
+mod extras;
+#[allow(unused_imports)]
+pub use extras::{
+    all_labels, combine_entries, entry_extras, recording_paused, set_entry_label, set_entry_source,
+    set_recording_paused, ClipboardEntryExtras,
+};
 mod image;
 mod macos_paste;
 mod monitor;
@@ -90,9 +96,9 @@ pub(crate) use cache::{
 #[allow(unused_imports)]
 pub use database::{
     add_entry, cached_entry_ids_whose_text_contains, clear_history, clear_unpinned_history,
-    clear_unpinned_history_since, entry_ids_whose_text_contains, get_clipboard_history,
-    get_clipboard_history_meta, get_clipboard_history_page, get_entry_by_id, get_entry_content,
-    get_entry_copy_count, get_total_entry_count, pin_entry, remove_entry,
+    clear_unpinned_history_since, contains_entry, entry_ids_whose_text_contains,
+    get_clipboard_history, get_clipboard_history_meta, get_clipboard_history_page, get_entry_by_id,
+    get_entry_content, get_entry_copy_count, get_total_entry_count, pin_entry, remove_entry,
     search_root_clipboard_history_meta, search_root_clipboard_history_meta_direct,
     trim_oversize_text_entries, unpin_entry, update_ocr_text,
 };

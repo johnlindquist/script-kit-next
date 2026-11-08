@@ -66,10 +66,20 @@ fn a_disappearing_toolbar_button_keeps_the_composer_focus() {
             visible: true,
         });
         cx.update(|window, cx| probe.read(cx).composer.clone().focus(window, cx));
-        cx.simulate_click(gpui::point(gpui::px(120.), gpui::px(56.)), Default::default());
-        assert_eq!(clicks.get(), 1, "the actual pointer click must activate once");
+        cx.simulate_click(
+            gpui::point(gpui::px(120.), gpui::px(56.)),
+            Default::default(),
+        );
+        assert_eq!(
+            clicks.get(),
+            1,
+            "the actual pointer click must activate once"
+        );
         cx.update(|window, cx| {
-            assert!(!probe.read(cx).visible, "the clicked control must disappear");
+            assert!(
+                !probe.read(cx).visible,
+                "the clicked control must disappear"
+            );
             assert_eq!(probe.read(cx).composer.is_focused(window), preserve_focus);
         });
     }

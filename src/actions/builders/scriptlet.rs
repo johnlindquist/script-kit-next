@@ -328,7 +328,7 @@ pub fn get_scriptlet_context_actions_with_custom(
             Action::new(
                 "add_alias",
                 "Add Alias",
-                Some("Set an alias trigger for this item (type alias + space to run)".to_string()),
+                Some("Set an alias for this item (type it and press Return to run)".to_string()),
                 ActionCategory::ScriptContext,
             )
             .with_shortcut("⌘⇧A")

@@ -3,6 +3,7 @@
 mod focus;
 mod held;
 mod learning;
+mod stability;
 mod typing;
 mod views;
 mod voice;
@@ -103,6 +104,10 @@ struct Run {
     /// When the user last typed, pressed a key or clicked: what arrives in that same turn is
     /// part of what they did.
     user_at: Option<u64>,
+    /// The words the search last listed names for, and whether the user moved the highlight
+    /// since the words changed: the search's first names for new words lead the list.
+    published_names: Option<bool>,
+    moved: bool,
 }
 
 /// The highlighted row the user may be about to run, with the list it's in: its words and
@@ -132,6 +137,8 @@ impl Run {
             undone: HashSet::new(),
             wake: None,
             user_at: None,
+            published_names: None,
+            moved: false,
         }
     }
 
@@ -203,9 +210,39 @@ impl Run {
         if user {
             self.user_at = Some(self.now);
         }
+        let text_before = self.win.text().to_string();
+        let has_names = match &ev {
+            Event::Names { rows, .. } => Some(!rows.is_empty()),
+            _ => None,
+        };
+        let first_names = has_names.is_some_and(|matches| {
+            self.published_names.is_none() || (self.published_names == Some(false) && matches)
+        }) && !self.moved
+            && !text_before.trim().is_empty();
+        // The model tracks navigation in the visible launcher, not arrows
+        // delivered to a form/editor (or keys ignored while the list is away).
+        let moved_in_list = !self.win.in_view()
+            && !self.win.is_away()
+            && matches!(ev, Event::Key(Key::Up | Key::Down) | Event::Select(_));
+        // Typed words start a new sentence, even the same words again.
+        let typed = matches!(ev, Event::Text(_));
         let was = self.highlight();
         let out = self.win.handle(self.now, ev);
-        self.check_kept(was, &out);
+        if typed || self.win.text() != text_before {
+            self.moved = false;
+            self.published_names = None;
+        }
+        self.moved |= moved_in_list && out.consumed;
+        if let Some(matches) = has_names.filter(|_| out.consumed) {
+            self.published_names = Some(self.published_names == Some(true) || matches);
+        }
+        if first_names && out.consumed {
+            if self.win.views().top().is_none() && out.picked.is_none() {
+                assert_eq!(self.win.list().sel, 0, "the first names for the words lead");
+            }
+        } else {
+            self.check_kept(was, &out);
+        }
         self.check(&out.effects, is_enter.then_some(before.enter));
     }
 
@@ -328,7 +365,7 @@ impl Run {
                             .with_icon("app")
                     })
                     .collect();
-                self.send(Event::Names(rows));
+                self.send(Event::names(self.win.text(), rows));
             }
             Step::Jev { current, rows } => {
                 self.advance(self.now + 1);
@@ -420,8 +457,63 @@ proptest! {
     }
 }
 
+/// Down in a form is not navigation in the launcher behind it. On Back, the
+/// first local matches may lead an unoffered bootstrap list, but not replace
+/// a reading that was actually offered or deliberately selected in the launcher.
 #[test]
-fn a_stale_row_waits_and_runs_the_fresh_answer() {
+fn form_arrow_is_not_a_launcher_pick_after_back() {
+    let mut returned = Run::new().win;
+    returned.handle(1, Event::Text("s".into()));
+    returned.handle(
+        2,
+        Event::View(ViewOp::Open(ViewSpec {
+            name: "form".into(),
+            label: "Remind me".into(),
+            enter: Some(EnterTarget::new("form", "Remind me")),
+            ..ViewSpec::default()
+        })),
+    );
+    returned.handle(
+        3,
+        Event::Jev {
+            text: "s".into(),
+            rows: vec![],
+        },
+    );
+    let old_position = returned.list().sel;
+    let arrow = returned.handle(4, Event::Key(Key::Down));
+    assert!(arrow.effects.contains(&Effect::ViewKey(Key::Down)));
+    assert_eq!(returned.list().sel, old_position);
+    returned.handle(5, Event::Key(Key::Escape));
+    assert!(!returned.in_view());
+    assert_eq!(returned.list().focused().unwrap().key, "down:model");
+
+    let mut offered = returned.clone();
+    offered.committed_list();
+    let mut chosen = returned.clone();
+    chosen.handle(6, Event::Key(Key::Down));
+    let chosen_key = chosen.list().focused().unwrap().key.clone();
+    assert_ne!(chosen_key, "down:model");
+    for (mut win, expected) in [
+        (returned, "name:Slack"),
+        (offered, "down:model"),
+        (chosen, &chosen_key),
+    ] {
+        win.handle(
+            7,
+            Event::names("s", vec![Row::new("name:Slack", "Slack").with_score(50)]),
+        );
+        assert_eq!(win.list().focused().unwrap().key, expected);
+        let enter = win.handle(1_000, Event::Key(Key::Enter));
+        assert_eq!(
+            enter.picked.map(|(row, _)| row.key).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn aiming_at_a_stale_reading_never_queues_a_different_future_answer() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("when does".into()));
     win.handle(
@@ -437,10 +529,8 @@ fn a_stale_row_waits_and_runs_the_fresh_answer() {
         !out.effects.iter().any(|e| matches!(e, Effect::Run { .. })),
         "a row read from older words never runs"
     );
-    assert_eq!(
-        win.snapshot(510).enter.label,
-        sk_one_window::contract::words::ENTER_WAITING
-    );
+    assert!(out.effects.contains(&Effect::EnterIgnored));
+    assert!(win.list().held.is_none());
     let out = win.handle(
         700,
         Event::Jev {
@@ -456,7 +546,12 @@ fn a_stale_row_waits_and_runs_the_fresh_answer() {
             _ => None,
         })
         .collect();
-    assert_eq!(ran, vec!["b".to_string()]);
+    assert!(
+        ran.is_empty(),
+        "a new reading is not authority to run the user's old press"
+    );
+    let fresh = win.handle(1200, Event::Key(Key::Enter));
+    assert_eq!(fresh.picked.map(|(row, _)| row.key), Some("b".to_string()));
 }
 
 #[test]
@@ -473,7 +568,7 @@ fn headers_never_come_and_go_while_typing() {
         if text.len() < 6 {
             win.handle(
                 t,
-                Event::Names(vec![Row::new("name:Slack", "Slack").with_score(90)]),
+                Event::names(text, vec![Row::new("name:Slack", "Slack").with_score(90)]),
             );
         }
         let snap = win.snapshot(t);

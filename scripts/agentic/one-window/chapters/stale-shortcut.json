@@ -1,0 +1,21 @@
+[
+  {
+    "name": "first-answer",
+    "type": "open slack",
+    "waitMs": 1200
+  },
+  {
+    "name": "stale",
+    "type": "what describes the lantern paradox",
+    "waitMs": 0
+  },
+  {
+    "name": "press-stale-shortcut",
+    "key": "cmd-1",
+    "waitMs": 0
+  },
+  {
+    "name": "fresh-without-repress",
+    "waitMs": 2300
+  }
+]

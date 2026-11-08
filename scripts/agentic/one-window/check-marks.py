@@ -54,16 +54,31 @@ def load_frames(d):
         if not name.endswith(".json") or name.endswith(".capture.json"):
             continue
         m = json.load(open(os.path.join(d, name)))
-        if "step" not in m or not m.get("input"):
+        if "step" not in m:
             continue
         png = os.path.join(d, name[:-5] + ".png")
+        if not m.get('input'):
+            capture = json.load(open(os.path.join(d, name[:-5] + '.capture.json')))
+            variant = capture['state']['targetIdentity']['appViewVariant']
+            painted = {c['name'] for c in capture['layout']['components'] if c.get('measurementProvenance') == 'paint-time' and (c.get('visibleBounds') or {}).get('height', 0) > 0}
+            # A body editor, native prompt or file drop area does not paint launcher
+            # word marks. Account for it explicitly, and never forgive a missing
+            # launcher input or a missing requested mark on that basis.
+            body = variant in {'DivPrompt','EditorPrompt','FormPrompt','DropPrompt','EnvPrompt','MicroPrompt','NamingPrompt','TemplatePrompt','TermPrompt','DayPage','WebcamView','About','ScriptIssuesView','PermissionsWizardView','CreateAiPresetView','CreationFeedback','QuickTerminalView','ScratchPadView'}
+            m['_no_marks'] = variant if (body and os.path.isfile(png) and 'subject-tab-bar' in painted and 'main-view-input-shell' not in painted and capture['state'].get('oneWindow', {}).get('marks') == []) else None
+            frames.append(m)
+            continue
         if os.path.exists(png):
             m["_png"], m["_stem"] = png, name[:-5]
             m["_app_marks"] = app_marks(os.path.join(d, name[:-5] + ".capture.json"))
             m["_agent_owns"] = app_owns(os.path.join(d, name[:-5] + ".capture.json"))
             capture = os.path.join(d, name[:-5] + ".capture.json")
             if os.path.exists(capture):
-                state = (json.load(open(capture)).get("state") or {}).get("oneWindow") or {}
+                frame = json.load(open(capture))
+                state = (frame.get("state") or {}).get("oneWindow") or {}
+                m["_editable"] = next((c.get("visibleBounds") for c in frame["layout"]["components"] if c["name"]=="main-view-editable-words" and c.get("measurementProvenance")=="paint-time" and (c.get("visibleBounds") or {}).get("width",0)>0),None)
+                painted = {c["name"] for c in frame["layout"]["components"] if c.get("measurementProvenance") == "paint-time" and (c.get("visibleBounds") or {}).get("height", 0) > 0}
+                m["_attached_tab"] = any(e.get("role") == "tab" and e.get("text") == "Attached" and e.get("semanticId") in painted for e in frame["elements"]["elements"])
                 m["_chips"] = [chip["token"] for chip in state.get("context", [])]
                 # Mark ranges index the editable words, not the composed sentence with
                 # invisible @tokens appended for intent routing.
@@ -115,6 +130,10 @@ def words_only(m):
     attached at its start, and short of a subject chip offered at its end."""
     inp = dict(m["input"])
     end = inp["x"] + inp["w"]
+    # The launcher context tile is not a glyph in the sentence. Use the
+    # painted editor (not the enclosing input chrome) as the horizontal bound.
+    if m.get("_editable"):
+        rect=m["_editable"]; inp["x"]=max(inp["x"],rect["x"]); end=min(end,rect["x"]+rect["width"])
     chip = m.get("subjectChip")
     for lead in (m.get("ownerPill"), chip):
         if lead and lead["x"] + lead["w"] / 2 < inp["x"] + inp["w"] / 2:
@@ -165,7 +184,14 @@ def text_geometry(img, m, s):
         found[i:i + 2] = [[found[i][0], found[i + 1][1]]]
     spans = [(x0 + a, x0 + b) for a, b in found]
     return {"top": top, "baseline": baseline, "band": (y0, y1, x0, x1),
-            "words": spans if len(spans) == len(words) else None}
+            "ink": ink[:baseline-y0+int(3*s)], "words": spans if len(spans) == len(words) else None}
+
+
+def prefix_ink(geo, left, width):
+    """White text, not the coloured underline being graded."""
+    x = int(left - geo['band'][2]); mask = geo['ink'][:, x:x+width]
+    ys = np.flatnonzero(mask.any(axis=1))
+    return mask[ys[0]:ys[-1]+1] if ys.size else None
 
 
 def word_offsets(text):
@@ -177,7 +203,7 @@ def word_offsets(text):
     return out
 
 
-def expected_span(m, geo, text, byte_range=None):
+def expected_span(m, geo, text, byte_range=None, references=None):
     value = m.get("inputValue", "")
     if byte_range is not None:
         at = len(value.encode()[:byte_range[0]].decode(errors="ignore"))
@@ -193,6 +219,14 @@ def expected_span(m, geo, text, byte_range=None):
         lo, hi = max(a, at), min(b, end)
         if lo >= hi:
             continue
+        # Proportional-font advances are not proportional to character count.
+        # Use a separately painted prefix only when its entire ink mask matches
+        # at the actual position in this frame. Keep the original tolerance.
+        sample = (references or {}).get((m.get('scale', 2), text))
+        if a == at and end < b and sample is not None:
+            ink = prefix_ink(geo, gx0, sample.shape[1])
+            if ink is not None and np.array_equal(ink, sample):
+                return (gx0, gx0 + sample.shape[1] - 1)
         per = (gx1 - gx0) / max(1, b - a)
         xs += [gx0 + (lo - a) * per, gx0 + (hi - a) * per]
     return (min(xs), max(xs)) if xs else None
@@ -283,12 +317,13 @@ def spec_fails(spec, app):
     return fails
 
 
-def grade(m, expect):
+def grade(m, expect, references=None):
     s = m.get("scale", 2)
     img = np.asarray(Image.open(m["_png"]).convert("RGB")).astype(int)
     pill_fails = owner_fails(img, m, s, (expect or {}).get("owner"))
     if expect and "chips" in expect:
-        if expect["chips"] != m.get("_chips") or bool(expect["chips"]) != bool(m.get("inputChips")):
+        visible = m.get("_attached_tab") if expect.get("contextTab") else m.get("inputChips")
+        if expect["chips"] != m.get("_chips") or bool(expect["chips"]) != bool(visible):
             pill_fails.append("attached context chips differ from the expected tokens or paint bounds")
     m = words_only(m)
     geo = text_geometry(img, m, s)
@@ -303,6 +338,12 @@ def grade(m, expect):
         if expect and expect.get("marks"):
             out["fails"].append("no text drawn")
         return out, img, None
+    if references is not None and geo['words'] and len(geo['words']) == 1:
+        value = m.get('inputValue', '')
+        a, b = geo['words'][0]
+        if value and value.split() == [value]:
+            sample = prefix_ink(geo, a, int(b-a+1))
+            if sample is not None: references[(s,value)] = sample.copy()
     bars = find_bars(img, m, geo, s)
     for b in bars:
         b["under"] = text_under(m, geo, b, s)
@@ -329,7 +370,7 @@ def grade(m, expect):
             if exact and remaining[0] is not match:
                 out["fails"].append(f"{w['word']} “{w['text']}” is not next left to right")
             remaining.remove(match)
-            span = expected_span(m, geo, w["text"], w.get("range"))
+            span = expected_span(m, geo, w["text"], w.get("range"), references)
             if span is None:
                 if geo["words"]:
                     out["fails"].append(f"“{w['text']}” is not in the input")
@@ -355,7 +396,9 @@ def font(size):
 
 def evidence(m, img, geo, result, out_dir):
     s = m.get("scale", 2)
-    top = int(((m.get("aboveInput") or {}).get("y", m["input"]["y"] - 36)) * s)
+    # The input is now first. Negative numpy indexes wrap to the opposite
+    # edge; clip the evidence crop without changing any pixel assertions.
+    top = max(0, int(((m.get("aboveInput") or {}).get("y", m["input"]["y"] - 36)) * s))
     header = m.get("firstHeader") or {}
     bottom = int((header["y"] + header["h"]) * s) if header.get("y") else int((m["input"]["y"] + m["input"]["h"] + 40) * s)
     bottom = max(bottom, int((m["input"]["y"] + m["input"]["h"] + 12) * s))
@@ -412,14 +455,24 @@ def main(argv):
     ev_dir = opts.get("--evidence")
     if ev_dir:
         os.makedirs(ev_dir, exist_ok=True)
-    results, shots = [], []
+    results, shots, references = [], [], {}
     for m in frames:
-        result, img, geo = grade(m, expectations.get(m["step"]["name"]))
+        if '_no_marks' in m:
+            name = m['step']['name']
+            allowed = m['_no_marks'] is not None and name not in expectations
+            results.append({'step': name, 'text': '', 'bars': [], 'app': None, 'spec': name in expectations,
+                            'notApplicable': m['_no_marks'] if allowed else None, 'warns': [],
+                            'fails': [] if allowed else ['missing marked input or missing required mark evidence']})
+            continue
+        result, img, geo = grade(m, expectations.get(m["step"]["name"]), references)
         results.append(result)
         if ev_dir:
             shots.append(evidence(m, img, geo, result, ev_dir))
     lines = ["| step | input | app decided | painted | held to | result |", "|---|---|---|---|---|---|"]
     for r in results:
+        if r.get('notApplicable'):
+            lines.append(f"| {r['step']} | — | — | — | — | not applicable: {r['notApplicable']} owns the body |")
+            continue
         marks = ", ".join(f"{b['word']} “{b['under']}”" for b in r["bars"]) or "—"
         app = "?" if r["app"] is None else (", ".join(f"{w['word']} “{w['text']}”" for w in r["app"]) or "—")
         verdict = "ok" if not r["fails"] else "FAIL: " + "; ".join(r["fails"])
@@ -431,7 +484,8 @@ def main(argv):
     failed = [r for r in results if r["fails"]]
     if unknown:
         lines.append(f"\nExpected steps that never ran: {', '.join(sorted(unknown))}")
-    lines.append(f"\n{len(results) - len(failed)}/{len(results)} steps pass the word-mark checks.")
+    checked = sum(not r.get('notApplicable') for r in results)
+    lines.append(f"\n{checked - len(failed)}/{checked} applicable steps pass the word-mark checks; {len(results) - checked} body-only steps.")
     report = "\n".join(lines)
     print(report)
     if "--json" in opts:
@@ -439,6 +493,8 @@ def main(argv):
     if ev_dir:
         open(os.path.join(ev_dir, "report.md"), "w").write(report + "\n")
         images = [Image.open(p) for p in shots]
+        if not images:
+            sys.exit(1 if failed or unknown else 0)
         width = max(im.width for im in images)
         sheet = Image.new("RGB", (width, sum(im.height + 8 for im in images)), (10, 10, 12))
         y = 0

@@ -92,7 +92,13 @@ impl Hangman {
     pub fn board(&self) -> String {
         self.word
             .chars()
-            .map(|c| if self.guessed.contains(&c) || self.over() { c } else { '_' })
+            .map(|c| {
+                if self.guessed.contains(&c) || self.over() {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .map(String::from)
             .collect::<Vec<_>>()
             .join(" ")
@@ -158,7 +164,13 @@ impl Hangman {
         );
         if !wrong.is_empty() {
             line.push_str(" · not in it: ");
-            line.push_str(&wrong.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "));
+            line.push_str(
+                &wrong
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
         }
         line
     }
@@ -181,7 +193,11 @@ impl Tree {
         let mut names: Vec<String> = Vec::new();
         let mut parent_of: Vec<Option<usize>> = Vec::new();
         let mut kids: Vec<Vec<usize>> = Vec::new();
-        let id = |name: &str, names: &mut Vec<String>, parent_of: &mut Vec<Option<usize>>, kids: &mut Vec<Vec<usize>>| -> Option<usize> {
+        let id = |name: &str,
+                  names: &mut Vec<String>,
+                  parent_of: &mut Vec<Option<usize>>,
+                  kids: &mut Vec<Vec<usize>>|
+         -> Option<usize> {
             let name = name.trim();
             if name.is_empty() {
                 return None;
@@ -321,12 +337,21 @@ mod tests {
         let t = Tree::parse("Robin > Finch, Wren");
         assert_eq!(t.roots.len(), 1);
         assert_eq!(t.roots[0].name, "Robin");
-        let kids: Vec<_> = t.roots[0].children.iter().map(|c| c.name.as_str()).collect();
+        let kids: Vec<_> = t.roots[0]
+            .children
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
         assert_eq!(kids, ["Finch", "Wren"]);
-        assert!(t.mermaid().contains("--> n1[\"Finch\"]") && t.mermaid().contains("--> n2[\"Wren\"]"));
+        assert!(
+            t.mermaid().contains("--> n1[\"Finch\"]") && t.mermaid().contains("--> n2[\"Wren\"]")
+        );
         // A chain stays a chain; a loop or a second parent is ignored.
         let t = Tree::parse("A > B; B > C; C > A; D > C");
-        assert_eq!(t.edges(), [("A".into(), "B".into()), ("B".into(), "C".into())]);
+        assert_eq!(
+            t.edges(),
+            [("A".into(), "B".into()), ("B".into(), "C".into())]
+        );
         assert_eq!(t.roots.len(), 2);
     }
 }

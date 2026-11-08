@@ -1,6 +1,9 @@
 //! The highlighted row is the user's. While one sentence sits in the input, nothing that arrives
 //! on its own (another answer from Jev, Jev going quiet, names searched again, time passing)
 //! replaces it or moves the highlight off it, and Return runs exactly it.
+//!
+//! One arrival is the launcher's answer rather than a change under the user: the search's first
+//! names for the words. Until the user moves the highlight, the top of that list takes it.
 
 use proptest::prelude::*;
 use sk_one_window::Row;
@@ -68,7 +71,8 @@ fn event(a: &Arrival) -> Event {
                 .collect(),
         },
         Arrival::Quiet => Event::JevDown { text: SAID.into() },
-        Arrival::Names(picks) => Event::Names(
+        Arrival::Names(picks) => Event::names(
+            SAID,
             once(picks.clone())
                 .into_iter()
                 .map(|(i, score)| {
@@ -106,6 +110,8 @@ proptest! {
         let mut win = OneWindow::default();
         let mut now = 0u64;
         win.handle(now, Event::Text(SAID.into()));
+        let mut searched = None;
+        let mut moved = false;
         for a in arrivals {
             now += match a {
                 Arrival::Wait(ms) => u64::from(ms),
@@ -115,6 +121,22 @@ proptest! {
             let held_back = return_runs(&win, now).is_err();
             win.handle(now, event(&a));
             if matches!(a, Arrival::Move(_)) {
+                moved = true;
+                continue;
+            }
+            let first = match &a {
+                Arrival::Names(picks) => {
+                    let had = searched.replace(searched == Some(true) || !picks.is_empty());
+                    had.is_none() || (had == Some(false) && !picks.is_empty())
+                }
+                _ => false,
+            };
+            if first && !moved {
+                prop_assert_eq!(win.list().sel, 0, "the first names didn't put the highlight on top");
+                let top = win.list().current_row().map(|row| row.key);
+                if let Ok(ran) = return_runs(&win, now) {
+                    prop_assert_eq!(ran, top, "Return ran something other than the top row");
+                }
                 continue;
             }
             let Some(key) = was else {
@@ -205,10 +227,13 @@ fn a_name_searched_away_stays_under_the_highlight() {
     win.handle(0, Event::Text("quit".into()));
     win.handle(
         0,
-        Event::Names(vec![
-            Row::new("name:Quit Script Kit", "Quit Script Kit").with_score(90),
-            Row::new("name:Quick Terminal", "Quick Terminal").with_score(80),
-        ]),
+        Event::names(
+            "quit",
+            vec![
+                Row::new("name:Quit Script Kit", "Quit Script Kit").with_score(90),
+                Row::new("name:Quick Terminal", "Quick Terminal").with_score(80),
+            ],
+        ),
     );
     win.handle(100, Event::Key(Key::Down));
     assert_eq!(
@@ -217,10 +242,13 @@ fn a_name_searched_away_stays_under_the_highlight() {
     );
     win.handle(
         900,
-        Event::Names(vec![
-            Row::new("name:Quit Script Kit", "Quit Script Kit").with_score(90),
-            Row::new("name:Quit All Apps", "Quit All Apps").with_score(85),
-        ]),
+        Event::names(
+            "quit",
+            vec![
+                Row::new("name:Quit Script Kit", "Quit Script Kit").with_score(90),
+                Row::new("name:Quit All Apps", "Quit All Apps").with_score(85),
+            ],
+        ),
     );
     assert_eq!(
         return_runs(&win, 910),

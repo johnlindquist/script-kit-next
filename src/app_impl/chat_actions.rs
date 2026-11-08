@@ -31,6 +31,20 @@ impl ScriptListApp {
             return;
         }
 
+        if let Some(id) = action_id.strip_prefix("composer:") {
+            let AppView::ChatPrompt { entity, .. } = &self.current_view else {
+                return;
+            };
+            let outcome = entity.update(cx, |chat, cx| chat.run_composer_action(id, cx));
+            match outcome {
+                Ok(words) if words.is_empty() => {}
+                Ok(words) => self.one_window_notice(crate::line_notice::DONE, words, cx),
+                Err(words) => self.notice_failed_public(words, cx),
+            }
+            cx.notify();
+            return;
+        }
+
         // Handle other chat actions
         match action_id {
             "continue_in_chat" => {

@@ -119,6 +119,19 @@ pub enum MarkdownBlock {
         language: Option<String>,
         text: String,
     },
+    /// A pipe table: the header row, then the body rows, each a list of cells.
+    Table {
+        header: Vec<MarkdownText>,
+        rows: Vec<Vec<MarkdownText>>,
+    },
+}
+
+/// A table being read: rows of cells, the first row being the header.
+#[derive(Default)]
+struct TableBuilder {
+    rows: Vec<Vec<MarkdownText>>,
+    in_head: bool,
+    head_rows: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,8 +247,61 @@ pub fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let mut options = Options::all();
     options.remove(Options::ENABLE_DEFINITION_LIST);
 
+    let mut table: Option<TableBuilder> = None;
     let parser = Parser::new_ext(markdown, options);
     for (event, source_range) in parser.into_offset_iter() {
+        // Inside a table, cells collect their own text; nothing else becomes a block.
+        if let Some(t) = table.as_mut() {
+            match &event {
+                Event::End(TagEnd::Table) => {
+                    let mut rows = std::mem::take(&mut t.rows);
+                    let header = if rows.is_empty() {
+                        Vec::new()
+                    } else {
+                        rows.remove(0)
+                    };
+                    blocks.push(MarkdownBlock::Table { header, rows });
+                    table = None;
+                }
+                Event::Start(Tag::TableHead) => {
+                    t.in_head = true;
+                    t.rows.push(Vec::new());
+                    t.head_rows += 1;
+                }
+                Event::End(TagEnd::TableHead) => t.in_head = false,
+                Event::Start(Tag::TableRow) => t.rows.push(Vec::new()),
+                Event::Start(Tag::TableCell) => {
+                    if let Some(row) = t.rows.last_mut() {
+                        row.push(MarkdownText::new());
+                    }
+                }
+                Event::Start(Tag::Strong) => inline.bold_depth += 1,
+                Event::End(TagEnd::Strong) => {
+                    inline.bold_depth = inline.bold_depth.saturating_sub(1)
+                }
+                Event::Start(Tag::Emphasis) => inline.italic_depth += 1,
+                Event::End(TagEnd::Emphasis) => {
+                    inline.italic_depth = inline.italic_depth.saturating_sub(1)
+                }
+                Event::Text(text) | Event::Code(text) => {
+                    let style = if matches!(event, Event::Code(_)) {
+                        inline.with_code()
+                    } else {
+                        inline.current_style()
+                    };
+                    if let Some(cell) = t.rows.last_mut().and_then(|r| r.last_mut()) {
+                        cell.push_text(text, style);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if matches!(event, Event::Start(Tag::Table(_))) {
+            flush_current(&mut current, &mut blocks);
+            table = Some(TableBuilder::default());
+            continue;
+        }
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {
@@ -578,6 +644,54 @@ fn render_block(
                 .child(div().flex_1().min_w_0().child(styled_text(text, styles)))
                 .into_any_element()
         }
+        MarkdownBlock::Table { header, rows } => {
+            let columns = header
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                .max(1);
+            let cell = |text: Option<&MarkdownText>, head: bool| {
+                let base = div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_color(styles.text);
+                let base = if head {
+                    base.font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    base
+                };
+                match text {
+                    Some(t) => base.child(styled_text(t, styles)),
+                    None => base,
+                }
+            };
+            let row = |cells: &[MarkdownText], head: bool| {
+                let mut r = div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(styles.border);
+                for i in 0..columns {
+                    r = r.child(cell(cells.get(i), head));
+                }
+                r
+            };
+            let mut table = div()
+                .id(("notes-markdown-table", index))
+                .flex()
+                .flex_col()
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(styles.border)
+                .child(row(header, true).bg(styles.code_bg));
+            for r in rows {
+                table = table.child(row(r, false));
+            }
+            table.into_any_element()
+        }
         MarkdownBlock::CodeBlock { language, text } => {
             let styled_code = styled_code_block(text, language.as_deref(), styles.is_dark);
             div()
@@ -780,6 +894,23 @@ mod tests {
                 assert_eq!(text.trim(), "let x = 1;");
             }
             other => panic!("Expected code block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pipe_table_becomes_a_header_row_and_body_rows() {
+        let blocks = parse_markdown("| Desk | Host |\n| --- | --- |\n| Tickets | Robin |\n");
+        match &blocks[..] {
+            [MarkdownBlock::Table { header, rows }] => {
+                let h: Vec<_> = header.iter().map(|c| c.text.as_str()).collect();
+                assert_eq!(h, ["Desk", "Host"]);
+                let r: Vec<Vec<_>> = rows
+                    .iter()
+                    .map(|r| r.iter().map(|c| c.text.as_str()).collect())
+                    .collect();
+                assert_eq!(r, vec![vec!["Tickets", "Robin"]]);
+            }
+            other => panic!("Expected one table, got {other:?}"),
         }
     }
 }

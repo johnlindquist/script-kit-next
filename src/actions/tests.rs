@@ -23,6 +23,10 @@ mod dialog_validation_tests;
 mod dialog_random_tests;
 
 #[cfg(test)]
+#[path = "tests/clipboard_inventory.rs"]
+mod clipboard_inventory;
+
+#[cfg(test)]
 #[path = "dialog_cross_context_tests.rs"]
 mod dialog_cross_context_tests;
 

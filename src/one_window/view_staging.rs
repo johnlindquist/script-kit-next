@@ -27,6 +27,15 @@ const STAGED_SEARCH_ID: &str = "staged-actions-search";
 
 /// What a view staged: whose actions they are and the dialog they come from.
 pub(crate) struct ViewStage {
+    /// Captured once for the Apps catalog; never resolve its actions from the launcher index.
+    pub(super) catalog_app: Option<crate::app_launcher::AppInfo>,
+    /// Present only after an explicit context tab pick, never inferred from the highlight.
+    pub(super) context_page: Option<sk_one_window::window::subject_tabs::SubjectPage>,
+    /// Immutable store ID captured with the actual clip panel (or the carried selection’s Combine row).
+    pub(super) clip_entry_id: Option<String>,
+    pub(super) bound_subject: Option<String>,
+    surface: u64,
+    view_revision: u64,
     host: ActionsDialogHost,
     dialog: Entity<ActionsDialog>,
     /// What ↵ runs: the highlighted action.
@@ -47,10 +56,13 @@ fn action_row(row: &StagedActionRow) -> Row {
 }
 
 fn highlighted_title(dialog: &Entity<ActionsDialog>, cx: &App) -> Option<String> {
-    dialog
-        .read(cx)
-        .get_selected_action()
-        .map(|action| action.title.clone())
+    dialog.read(cx).get_selected_action().map(|action| {
+        if action.is_enabled() {
+            action.title.clone()
+        } else {
+            "Unavailable".to_string()
+        }
+    })
 }
 
 fn staged_rows(dialog: &Entity<ActionsDialog>, cx: &App) -> Vec<Row> {
@@ -71,6 +83,7 @@ fn subject_icon(host: ActionsDialogHost) -> &'static str {
         | ActionsDialogHost::TemplatePrompt
         | ActionsDialogHost::TermPrompt
         | ActionsDialogHost::FormPrompt
+        | ActionsDialogHost::SelectPrompt
         | ActionsDialogHost::ChatPrompt
         | ActionsDialogHost::WebcamPrompt => "script",
         _ => "builtin",
@@ -108,6 +121,12 @@ impl ScriptListApp {
         let rows = staged_rows(&dialog, cx);
         self.actions_dialog = Some(dialog.clone());
         self.one_window_host.view_stage = Some(ViewStage {
+            catalog_app: None,
+            context_page: None,
+            clip_entry_id: None,
+            bound_subject: self.detail_tab_target(cx).map(|v| v.0),
+            surface: self.main_revisions.surface_generation,
+            view_revision: self.one_window.views().revision(),
             host,
             dialog: dialog.clone(),
             enter: highlighted_title(&dialog, cx),
@@ -139,6 +158,64 @@ impl ScriptListApp {
             },
             cx,
         );
+    }
+
+    /// Stage a prompt’s own operations alongside actions provided by its script.
+    /// These rows replace the prompt in place, never the launcher underneath it.
+    pub(crate) fn one_window_toggle_prompt_actions(
+        &mut self,
+        host: ActionsDialogHost,
+        title: String,
+        actions: Vec<crate::actions::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.show_actions_popup {
+            self.close_actions_popup(host, window, cx);
+            return true;
+        }
+        if self.was_actions_recently_closed() {
+            return true;
+        }
+        let sdk = if host == ActionsDialogHost::BuiltinList {
+            Vec::new()
+        } else {
+            self.sdk_actions.clone().unwrap_or_default()
+        };
+        if actions.is_empty() && !sdk.iter().any(|a| a.is_visible()) {
+            return false;
+        }
+        self.stage_view_action_rows(host, title, actions, sdk, window, cx);
+        true
+    }
+
+    /// Carried subjects pass no SDK actions: a script cannot acquire the selected
+    /// text by giving its callback the name of a context action.
+    pub(super) fn stage_view_action_rows(
+        &mut self,
+        host: ActionsDialogHost,
+        title: String,
+        actions: Vec<crate::actions::Action>,
+        sdk: Vec<crate::protocol::ProtocolAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme.clone();
+        let dialog = cx.new(|cx| {
+            let mut d = ActionsDialog::with_config(
+                cx.focus_handle(),
+                std::sync::Arc::new(|_| {}),
+                Vec::new(),
+                theme,
+                Default::default(),
+            );
+            d.set_sdk_actions_with_host(sdk, actions);
+            d.set_context_title(Some(title.clone()));
+            d.set_match_main_window_background(true);
+            d
+        });
+        self.one_window_stage_in_view(host, dialog, Some(title), window, cx);
+        cx.notify();
     }
 
     /// Runs `f` in the main window once the current update is done, for a view whose ⌘K
@@ -216,6 +293,73 @@ impl ScriptListApp {
         self.one_window_handle(Event::LetGo, cx);
     }
 
+    pub(crate) const CLIP_WITHDRAWN: &'static str = "That clip is no longer available";
+
+    pub(crate) fn bind_staged_history_entry(&mut self, id: String) {
+        if let Some(stage) = self
+            .one_window_host
+            .view_stage
+            .as_mut()
+            .filter(|s| s.host == ActionsDialogHost::ClipboardHistory)
+        {
+            stage.clip_entry_id = Some(id);
+        }
+    }
+
+    /// Activation never resolves a staged clip through the current filter or row number.
+    pub(crate) fn bound_staged_history_entry(
+        &self,
+    ) -> Option<crate::clipboard_history::ClipboardEntryMeta> {
+        let (host, _) = self.one_window_view_staged()?;
+        let stage = self.one_window_host.view_stage.as_ref()?;
+        if host != ActionsDialogHost::ClipboardHistory || stage.context_page.is_some() {
+            return None;
+        }
+        let id = stage.clip_entry_id.as_deref()?;
+        let entry = self
+            .cached_clipboard_entries
+            .iter()
+            .find(|entry| entry.id == id)?;
+        crate::clipboard_history::contains_entry(id).then(|| entry.clone())
+    }
+
+    /// Check only in-memory membership when the view publishes a changed list.
+    pub(crate) fn reconcile_staged_history_entry(&mut self, cx: &mut Context<Self>) {
+        let missing = self
+            .one_window_host
+            .view_stage
+            .as_ref()
+            .is_some_and(|stage| {
+                stage.host == ActionsDialogHost::ClipboardHistory
+                    && stage.context_page.is_none()
+                    && stage.clip_entry_id.as_deref().is_some_and(|id| {
+                        !self
+                            .cached_clipboard_entries
+                            .iter()
+                            .any(|entry| entry.id == id)
+                    })
+            });
+        if missing {
+            self.retire_staged_history_entry(cx);
+        }
+    }
+
+    pub(crate) fn retire_staged_history_entry(&mut self, cx: &mut Context<Self>) {
+        let Some((ActionsDialogHost::ClipboardHistory, dialog)) = self.one_window_view_staged()
+        else {
+            return;
+        };
+        if let Some(stage) = self.one_window_host.view_stage.as_mut() {
+            // This panel stays inert even if an entry with the ID becomes visible again.
+            stage.clip_entry_id = None;
+            stage.enter = Some("Unavailable".into());
+        }
+        dialog.update(cx, |d, cx| {
+            d.retire_subject_actions(Self::CLIP_WITHDRAWN, cx)
+        });
+        cx.notify();
+    }
+
     /// What ↵ says while a view has something staged: the highlighted action.
     pub(crate) fn one_window_staged_enter_label(&self) -> Option<&str> {
         self.one_window_view_staged()?;
@@ -228,6 +372,8 @@ impl ScriptListApp {
     ) -> Option<(ActionsDialogHost, Entity<ActionsDialog>)> {
         let stage = self.one_window_host.view_stage.as_ref()?;
         let current = self.show_actions_popup
+            && stage.surface == self.main_revisions.surface_generation
+            && stage.view_revision == self.one_window.views().revision()
             && self
                 .actions_dialog
                 .as_ref()
@@ -248,6 +394,9 @@ impl ScriptListApp {
         let Some((host, _)) = self.one_window_view_staged() else {
             return false;
         };
+        if self.view_tab_key(key, modifiers, window, cx) {
+            return true;
+        }
         match self.route_key_to_actions_dialog(key, key_char, modifiers, host, window, cx) {
             ActionsRoute::Execute {
                 action_id,
@@ -261,18 +410,61 @@ impl ScriptListApp {
         }
     }
 
+    /// Automation resolves the visible dialog, never a result underneath it. Only a local pin toggle or shelf task
+    /// is submitted here; other actions can be focused and use normal Return routing.
+    pub(crate) fn select_view_stage_action(
+        &mut self,
+        semantic_id: &str,
+        submit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let (host, dialog) = self
+            .one_window_view_staged()
+            .ok_or_else(|| anyhow::anyhow!("staged_actions_not_current"))?;
+        let id = semantic_id
+            .strip_prefix("staged-action:")
+            .ok_or_else(|| anyhow::anyhow!("staged_actions_own_selection"))?;
+        let owned_submit = (host == ActionsDialogHost::ClipboardHistory
+            && matches!(id, "clip:clipboard_pin" | "clip:clipboard_unpin"))
+            || (matches!(self.current_view, crate::AppView::DayPage { .. })
+                && id.starts_with("day_page:clipboard_task:"));
+        anyhow::ensure!(
+            !submit || owned_submit,
+            "select the action and use Return to run it"
+        );
+        let rows = staged_actions::staged_action_rows(dialog.read(cx));
+        anyhow::ensure!(
+            rows.iter().filter(|row| row.id == id).count() == 1,
+            "visible_staged_action_not_unique"
+        );
+        anyhow::ensure!(
+            dialog
+                .update(cx, |d, cx| d.select_action_by_id(id, cx))
+                .is_some(),
+            "staged_action_not_found"
+        );
+        if submit {
+            let outcome = self.one_window_run_staged_action(id.to_owned(), window, cx);
+            use crate::actions::ActionsDialogActivation::{DrillDownPushed, Executed};
+            anyhow::ensure!(
+                matches!(outcome, Some(Executed { .. } | DrillDownPushed { .. })),
+                "staged_action_unavailable"
+            );
+        }
+        Ok(())
+    }
+
     /// A click on a staged row runs it the way Enter does.
     fn one_window_run_staged_action(
         &mut self,
         action_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some((host, dialog)) = self.one_window_view_staged() else {
-            return;
-        };
+    ) -> Option<crate::actions::ActionsDialogActivation> {
+        let (host, dialog) = self.one_window_view_staged()?;
         let activation = dialog.update(cx, |dialog, cx| dialog.activate_action_id(action_id, cx));
-        self.handle_actions_dialog_activation(host, activation, window, cx);
+        Some(self.handle_actions_dialog_activation(host, activation, window, cx))
     }
 
     /// While a view has something staged, the main window draws its actions in the view's
@@ -307,10 +499,14 @@ impl ScriptListApp {
                 ),
             }
         };
-        let header = MainViewHeaderChrome::canonical(
+        let header = MainViewHeaderChrome::tabbed(
             menu_def,
-            self.render_main_view_slot_line(menu_def),
-            render_prompt_search_input(&theme, menu_def, search),
+            self.render_view_band(cx),
+            render_prompt_search_input(
+                &theme,
+                menu_def,
+                search.with_leading(self.render_input_chips(menu_def)),
+            ),
         );
         let head = self
             .one_window
@@ -386,7 +582,8 @@ impl ScriptListApp {
         let (_, dialog) = self.one_window_view_staged()?;
         let dialog = dialog.read(cx);
         let rows = staged_actions::staged_action_rows(dialog);
-        let mut elements = self.main_view_slot_line_elements();
+        let mut elements = self.view_band_elements(cx);
+        elements.extend(self.main_input_subject_chip_element());
         elements.push(protocol::ElementInfo::input(
             STAGED_SEARCH_ID,
             Some(dialog.search_text.as_str()),
@@ -422,6 +619,10 @@ impl ScriptListApp {
             element.kind = Some("stagedAction".to_string());
             element.source = Some("ActionsDialog".to_string());
             element.source_name = row.description.clone();
+            element.action_disabled = row.disabled_reason.clone();
+            if row.id.starts_with("notebook:target:") {
+                element = element.redact_text(protocol::ElementContentKind::UserContent);
+            }
             elements.push(element);
         }
         let total = elements.len();

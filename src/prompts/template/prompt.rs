@@ -19,6 +19,7 @@ pub struct TemplatePrompt {
     /// Currently focused input index
     pub current_input: usize,
     input_revision: u64,
+    defaults: Option<super::defaults::Defaults>,
     pub(super) editors: Vec<Entity<crate::components::FormTextField>>,
     pub(super) scroll: gpui::ScrollHandle,
     /// Focus handle for keyboard input
@@ -75,7 +76,7 @@ impl TemplatePrompt {
     ) -> Self {
         logging::log(
             "PROMPTS",
-            &format!("TemplatePrompt::new template: {}", template),
+            &format!("TemplatePrompt::new bytes={}", template.len()),
         );
 
         // Parse inputs from template
@@ -91,6 +92,7 @@ impl TemplatePrompt {
             validation_errors,
             current_input: 0,
             input_revision: 0,
+            defaults: None,
             editors: Vec::new(),
             scroll: gpui::ScrollHandle::new(),
             focus_handle,
@@ -98,6 +100,83 @@ impl TemplatePrompt {
             theme,
             design_variant: DesignVariant::Default,
         }
+    }
+
+    /// Only a host-identified script (or a named, isolated fixture) may restore defaults.
+    pub fn attach_defaults(&mut self, root: &std::path::Path, owner: &str) -> anyhow::Result<()> {
+        let names: Vec<_> = self.inputs.iter().map(|i| i.name.as_str()).collect();
+        if names.is_empty()
+            || names.iter().any(|n| {
+                let k = n.to_lowercase().replace(['_', '-', ' '], "");
+                [
+                    "password",
+                    "secret",
+                    "token",
+                    "credential",
+                    "passphrase",
+                    "passwd",
+                    "privatekey",
+                    "apikey",
+                ]
+                .iter()
+                .any(|part| k.contains(part))
+            })
+        {
+            return Ok(());
+        }
+        let (defaults, saved) =
+            super::defaults::Defaults::open(root, owner, &self.template, &names)?;
+        if let Some(values) = saved {
+            self.values = values;
+        }
+        self.defaults = Some(defaults);
+        Ok(())
+    }
+
+    pub fn defaults_actions(&self, instance: u64) -> Vec<crate::actions::Action> {
+        use crate::actions::{Action, ActionCategory};
+        let Some(defaults) = &self.defaults else {
+            return vec![];
+        };
+        let row = |op: &str, name: &str, help: &str| {
+            Action::new(
+                format!("template:{instance}:{}:{op}", self.input_revision),
+                name,
+                Some(help.into()),
+                ActionCategory::ScriptContext,
+            )
+            .with_section("Template")
+        };
+        let mut rows = vec![row(
+            "save",
+            "Save field values as template defaults",
+            "Start the next copy of this template with these values, without submitting this one",
+        )];
+        if defaults.saved() {
+            rows.push(row(
+                "forget",
+                "Forget saved template defaults",
+                "Leave the current form unchanged. Runs after an eight-second wait.",
+            ));
+        }
+        rows
+    }
+
+    pub fn change_defaults(&mut self, save: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let fields = save.then(|| {
+            self.inputs
+                .iter()
+                .zip(&self.values)
+                .map(|(i, v)| (i.name.clone(), v.clone()))
+                .collect()
+        });
+        self.defaults
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no template owner"))?
+            .write(fields)?;
+        self.advance_input_revision();
+        cx.notify();
+        Ok(())
     }
 
     /// Parse template string to extract {{name}} placeholders
@@ -709,7 +788,9 @@ mod seeded_behavior_tests {
         });
         assert!(dispatch_template_key(cx, window, "enter", None));
         assert!(submitted.lock().is_empty());
-        prompt.read_with(cx, |prompt, _| assert!(prompt.validation_errors[0].is_some()));
+        prompt.read_with(cx, |prompt, _| {
+            assert!(prompt.validation_errors[0].is_some())
+        });
         assert!(dispatch_template_key(cx, window, "backspace", None));
         prompt.update(cx, |prompt, cx| {
             assert_eq!(prompt.values[0], "meadow");

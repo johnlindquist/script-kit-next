@@ -1774,7 +1774,7 @@ impl ScriptListApp {
     /// emoji / apps / browser tabs / window switcher; `true` uses the wide
     /// full-width window for info-heavy views like clipboard history while
     /// preserving the mini window height so the shared input does not shift.
-    fn open_builtin_filterable_view(
+    pub(crate) fn open_builtin_filterable_view(
         &mut self,
         view: AppView,
         placeholder: &str,
@@ -1790,24 +1790,20 @@ impl ScriptListApp {
         self.hovered_index = None;
         // opened_from_main_menu intentionally NOT set here — see the doc
         // comment above (origin is propagated from the entry point).
-        if expanded {
-            self.set_main_window_mode_state_only(
-                MainWindowMode::Full,
-                cx,
-                "open_builtin_filterable_view",
-            );
-            resize_to_view_sync(ViewType::MainWindow, 0);
-        } else {
-            self.set_main_window_mode_state_only(
-                MainWindowMode::Mini,
-                cx,
-                "open_builtin_filterable_view",
-            );
-            resize_to_view_sync(ViewType::MainWindow, 0);
-        }
+        self.size_direct_builtin_on_open(expanded, cx, "open_builtin_filterable_view");
         self.pending_focus = Some(FocusTarget::MainFilter);
         self.focused_input = FocusedInput::MainFilter;
         cx.notify();
+    }
+
+    /// Navigation within the visible launcher keeps its frame. Only a new
+    /// direct presentation chooses a mode and requests an initial resize.
+    fn size_direct_builtin_on_open(&mut self, expanded: bool, cx: &mut Context<Self>, source: &'static str) {
+        if !self.opened_from_main_menu {
+            let mode = if expanded { MainWindowMode::Full } else { MainWindowMode::Mini };
+            self.set_main_window_mode_state_only(mode, cx, source);
+            resize_to_view_sync(ViewType::MainWindow, 0);
+        }
     }
 
     fn open_theme_chooser_view(&mut self, cx: &mut Context<Self>) {
@@ -1964,21 +1960,7 @@ impl ScriptListApp {
         self.hovered_index = None;
         // opened_from_main_menu intentionally NOT set here — the entry point
         // owns launch origin (see open_builtin_filterable_view's doc comment).
-        if expanded {
-            self.set_main_window_mode_state_only(
-                MainWindowMode::Full,
-                cx,
-                "open_builtin_filterable_view_with_filter",
-            );
-            resize_to_view_sync(ViewType::MainWindow, 0);
-        } else {
-            self.set_main_window_mode_state_only(
-                MainWindowMode::Mini,
-                cx,
-                "open_builtin_filterable_view_with_filter",
-            );
-            resize_to_view_sync(ViewType::MainWindow, 0);
-        }
+        self.size_direct_builtin_on_open(expanded, cx, "open_builtin_filterable_view_with_filter");
         self.pending_focus = Some(FocusTarget::MainFilter);
         self.focused_input = FocusedInput::MainFilter;
         cx.notify();
@@ -2043,6 +2025,7 @@ impl ScriptListApp {
 
         self.current_app_commands_session = Some(session.clone());
         self.cached_current_app_entries = session.entries.clone();
+        self.apply_hidden_menu_commands();
         self.open_builtin_filterable_view_with_filter(
             AppView::CurrentAppCommandsView {
                 filter: filter.to_string(),
@@ -2806,12 +2789,16 @@ impl ScriptListApp {
                 );
                 self.emoji_skin_tone = crate::emoji_pins::load_skin_tone();
                 self.refresh_emoji_head_snapshot();
-                self.open_builtin_filterable_view(
+                let filter = crate::emoji::launcher_picker_term(&self.filter_text)
+                    .unwrap_or_default()
+                    .to_string();
+                self.open_builtin_filterable_view_with_filter(
                     AppView::EmojiPickerView {
-                        filter: String::new(),
+                        filter: filter.clone(),
                         selected_index: 0,
                         selected_category: None,
                     },
+                    &filter,
                     "Search Emoji & Symbols...",
                     false,
                     cx,
@@ -2971,6 +2958,7 @@ impl ScriptListApp {
                     action.loaded_message()
                 );
                 self.cached_browser_tabs = tabs;
+                self.apply_browser_tab_pins();
 
                 let urls: Vec<String> = self
                     .cached_browser_tabs
@@ -3587,14 +3575,12 @@ impl ScriptListApp {
 
         self.pending_focus = None;
 
-        let target = match action {
-            NotesCommandBuiltinAction::QuickCapture => notes::NoteTarget::Today,
-            NotesCommandBuiltinAction::OpenNotes | NotesCommandBuiltinAction::SearchNotes => {
-                notes::NoteTarget::Search
-            }
-            NotesCommandBuiltinAction::NewNote => notes::NoteTarget::New,
+        let result = match action {
+            NotesCommandBuiltinAction::SearchNotes => self.open_standalone_notes_browse(cx),
+            NotesCommandBuiltinAction::OpenNotes => self.one_window_show_note(notes::NoteTarget::Search, cx),
+            NotesCommandBuiltinAction::QuickCapture => self.one_window_show_note(notes::NoteTarget::Today, cx),
+            NotesCommandBuiltinAction::NewNote => self.one_window_show_note(notes::NoteTarget::New, cx),
         };
-        let result = self.one_window_show_note(target, cx);
 
         if let Err(e) = result {
             let message = action.failure_message(&e);

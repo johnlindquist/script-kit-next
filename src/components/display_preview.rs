@@ -38,7 +38,11 @@ pub fn render(model: &Display, theme: &Theme) -> AnyElement {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(words),
             )
-            .child(div().text_color(gpui::rgba(colors.text_muted_rgba)).child(state))
+            .child(
+                div()
+                    .text_color(gpui::rgba(colors.text_muted_rgba))
+                    .child(state),
+            )
             .into_any_element();
     }
     if model.kind == Kind::Hangman {
@@ -47,8 +51,10 @@ pub fn render(model: &Display, theme: &Theme) -> AnyElement {
             .as_ref()
             .map(sk_one_window::play::Hangman::status)
             .unwrap_or_default();
-        let guess = sk_one_window::play::Hangman::letter(&model.text)
-            .map_or_else(|| "Type one letter above, then Return".to_string(), |c| format!("Your guess: {c}"));
+        let guess = sk_one_window::play::Hangman::letter(&model.text).map_or_else(
+            || "Type one letter above, then Return".to_string(),
+            |c| format!("Your guess: {c}"),
+        );
         return panel
             .child(
                 div()
@@ -82,7 +88,11 @@ pub fn render(model: &Display, theme: &Theme) -> AnyElement {
                     .items_start()
                     .children(tree.roots.iter().map(|n| tree_node(n, &colors, units))),
             )
-            .child(div().text_color(gpui::rgba(colors.text_muted_rgba)).child(words))
+            .child(
+                div()
+                    .text_color(gpui::rgba(colors.text_muted_rgba))
+                    .child(words),
+            )
             .into_any_element();
     }
     if model.kind == Kind::Beat {
@@ -229,32 +239,31 @@ fn tree_node(node: &sk_one_window::play::Node, colors: &AppChromeColors, units: 
         return col.into_any_element();
     }
     let n = node.children.len();
-    let row = div().flex().flex_row().items_start().children(node.children.iter().enumerate().map(
-        |(i, child)| {
-            let half = |show: bool| {
-                div()
-                    .flex_1()
-                    .h(px(1.))
-                    .when(show, |d| d.bg(line))
-            };
+    let row = div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .children(node.children.iter().enumerate().map(|(i, child)| {
+            let half = |show: bool| div().flex_1().h(px(1.)).when(show, |d| d.bg(line));
             div()
                 .flex()
                 .flex_col()
                 .items_center()
-                .when(n > 1, |column| column.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .child(half(i > 0))
-                        .child(half(i + 1 < n)),
-                ))
+                .when(n > 1, |column| {
+                    column.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .child(half(i > 0))
+                            .child(half(i + 1 < n)),
+                    )
+                })
                 .child(stem())
                 // Keep sibling spacing inside the subtree. Padding the whole column
                 // leaves a gap in the joining bar on either side of every sibling.
                 .child(div().px_2().child(tree_node(child, colors, units)))
-        },
-    ));
+        }));
     col = col.child(stem()).child(row);
     col.into_any_element()
 }

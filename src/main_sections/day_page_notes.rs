@@ -469,10 +469,7 @@ impl DayPageView {
         };
         window.defer(cx, move |window, cx| {
             app.update(cx, |app, cx| match back {
-                DayPageBack::NotesList => {
-                    app.reset_to_script_list(cx);
-                    app.one_window_open_notes_list(String::new(), cx);
-                }
+                DayPageBack::NotesList => app.return_to_notes_list(window, cx),
                 DayPageBack::PersonalView => app.return_to_personal_list(window, cx),
                 DayPageBack::Leave => app.go_back_or_close(window, cx),
             });
@@ -642,6 +639,15 @@ pub(crate) fn day_page_note_actions(view: &DayPageView) -> Vec<crate::actions::A
         row("new", "New Note".into(), "Start a new note").with_shortcut("cmd+n"),
         row("list", "Notes".into(), "Find a note by name"),
     ];
+    if !view.session.is_viewing_note() {
+        if let Some(day) = view.session.bound_date() {
+            for (label, target) in [("Previous day", day.pred_opt()), ("Next day", day.succ_opt().filter(|d| *d <= view.today()))] {
+                if let Some(date) = target {
+                    actions.push(row(&format!("day:{date}"), label.into(), &format!("Open the day page for {date}")));
+                }
+            }
+        }
+    }
     if view.session.bound_date() != Some(view.today()) || view.session.is_viewing_note() {
         actions.push(row("today", "Today".into(), "Open today's page").with_shortcut("cmd+t"));
     }
@@ -716,7 +722,11 @@ impl ScriptListApp {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         if matches!(target, crate::notes::NoteTarget::Search) {
-            self.reset_to_script_list(cx);
+            // Opening a hosted list from the launcher is a push, not a new
+            // Mini launcher. Keep the actual parent words for Back.
+            if !matches!(self.current_view, AppView::ScriptList) {
+                self.reset_to_script_list_impl(self.main_window_mode, cx);
+            }
             self.one_window_open_notes_list(String::new(), cx);
             return Ok(());
         }
@@ -812,6 +822,14 @@ impl ScriptListApp {
                 );
             }
         };
+        if let Some(date) = action.strip_prefix("day:") {
+            let target = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+            let current = entity.read(cx);
+            if !current.session.is_viewing_note() && current.session.bound_date().is_some_and(|day| day.pred_opt() == Some(target) || day.succ_opt() == Some(target) && target <= current.today()) {
+                follow(NoteTarget::Day(target), window, cx);
+            }
+            return Some(true);
+        }
         if let Some(id) = action.strip_prefix("open:") {
             let id = crate::notes::NoteId::parse(id)?;
             follow(NoteTarget::Note(id), window, cx);
@@ -830,7 +848,7 @@ impl ScriptListApp {
                     );
                     return Some(true);
                 }
-                self.reset_to_script_list(cx);
+                self.reset_to_script_list_impl(self.main_window_mode, cx);
                 self.one_window_open_notes_list(String::new(), cx);
             }
             _ => {
@@ -945,13 +963,16 @@ impl ScriptListApp {
                     "trash",
                     format!("Move “{title}” to the trash"),
                     Box::new(move |app, cx| {
-                        let trashed = script_kit_gpui::day_page::trash_note(&id.as_str());
-                        if let Err(error) = trashed {
-                            app.one_window_notice(
-                                crate::line_notice::FAILED,
-                                format!("Couldn't move the note to the Trash: {error}"),
-                                cx,
-                            );
+                        match script_kit_gpui::day_page::trash_note_with_undo(&id.as_str()) {
+                            Ok((title, at)) => app.one_window_done_undoable(
+                                "trash", format!("Moved “{title}” to the trash"),
+                                Box::new(move |app, cx| {
+                                    if let Err(error) = script_kit_gpui::day_page::undo_trash_note(&id.as_str(), at) {
+                                        app.notice_failed(format!("Couldn't restore the note: {error}"), cx);
+                                    }
+                                }), cx),
+                            Err(error) => app.one_window_notice(crate::line_notice::FAILED,
+                                format!("Couldn't move the note to the Trash: {error}"), cx),
                         }
                     }),
                     cx,

@@ -226,10 +226,15 @@ impl crate::ScriptListApp {
             "publication":self.main_menu_last_publication(), "publicationError":self.main_menu_last_publication_error(),
             "providers":self.root_search.provider_observation(),
             "dispatch":self.main_menu_dispatch_observation(),
+            "pointerAim":self.main_menu_pointer_aim.as_ref().map(|(_,a)| json!({
+                "query":a.query,"semanticId":crate::scripts::command_contract::main_menu_row_semantic_id(&a.stable_key),
+                "current":a.query==self.root_search.query_stamp() && rows.iter().any(|r|r.stable_key==a.stable_key && r.content_fingerprint==a.content_fingerprint && r.eligibility.activatable)
+            })),
             "previewWork":self.main_menu_preview_work_observations(),
             "committedRows":rows.iter().map(|row| json!({
                 "semanticId":row.semantic_id,"stableKey":row.stable_key,"contentFingerprint":row.content_fingerprint,
                 "groupedIndex":row.grouped_index,"selectableOrdinal":row.selectable_ordinal,
+                "sourceTiming":row.source_timing,
                 "subjectKind":match row.subject { crate::MainMenuRowSubject::SearchResult { .. } => "searchResult", crate::MainMenuRowSubject::Calculator => "calculator" },
                 "selectable":row.eligibility.selectable,"activatable":row.eligibility.activatable,
                 "ranking":self.main_menu_ranking_evidence(&row.stable_key),

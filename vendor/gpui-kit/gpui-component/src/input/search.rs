@@ -323,6 +323,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
 
         v_flex()
             .id("search-panel")
+            .debug_selector(|| "editor-search-panel".into())
             .occlude()
             .track_focus(&self.focus_handle(cx))
             .key_context(CONTEXT)
@@ -378,6 +379,22 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                     view.update(cx, |r, _| r.input_width = bounds.size.width)
                                 }
                             }),
+                    )
+                    .child(
+                        Button::new("whole-words")
+                            .xsmall()
+                            .ghost()
+                            .label("Whole words")
+                            .selected(self.session.matcher.whole_word())
+                            .toggled(self.session.matcher.whole_word())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let enabled = !this.session.matcher.whole_word();
+                                let _ = this.editor.update(cx, |state, cx| {
+                                    state.set_search_whole_word(enabled, cx)
+                                });
+                                this.session.matcher.set_whole_word(enabled);
+                                cx.notify();
+                            })),
                     )
                     .when(allow_replace, |this| {
                         this.child(
@@ -453,13 +470,17 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                 })),
                         )
                         .child(
-                            Button::new("replace-all")
-                                .small()
-                                .label(t!("Input.Replace All"))
-                                .disabled(!has_matches)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.replace_all(window, cx);
-                                })),
+                            div()
+                                .debug_selector(|| "editor-search-replace-all".into())
+                                .child(
+                                    Button::new("replace-all")
+                                        .small()
+                                        .label(t!("Input.Replace All"))
+                                        .disabled(!has_matches)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.replace_all(window, cx);
+                                        })),
+                                ),
                         ),
                 )
             })

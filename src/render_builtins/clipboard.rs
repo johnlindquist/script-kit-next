@@ -320,6 +320,8 @@ impl ScriptListApp {
                 let has_cmd = event.keystroke.modifiers.platform;
                 let modifiers = &event.keystroke.modifiers;
 
+                if this.view_tab_key(key, modifiers, window, cx) { cx.stop_propagation(); return; }
+
                 // Route keys to actions dialog first if it's open
                 match this.route_key_to_actions_dialog(
                     key,
@@ -346,6 +348,18 @@ impl ScriptListApp {
                         );
                         return;
                     }
+                }
+
+                // Labelling a clipping: Return saves the label, Esc keeps the old one.
+                if this.clipboard_label_edit.is_some() && !this.show_actions_popup {
+                    if is_key_enter(key) || is_key_escape(key) {
+                        this.finish_clipboard_label(is_key_enter(key), window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // Every other key is the label's text: leave it to the input, so Space
+                    // types a space instead of opening Quick Look.
+                    return;
                 }
 
                 // ESC: In portal mode, cancel and return to Agent Chat chat.
@@ -827,9 +841,9 @@ impl ScriptListApp {
                 trailing: Vec::new(),
             },
         );
-        let header = crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+        let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
             menu_def,
-            self.render_main_view_slot_line(menu_def),
+            self.render_view_band(cx),
             input,
         );
         let divider = crate::components::main_view_chrome::MainViewDividerChrome {
@@ -904,10 +918,6 @@ mod clipboard_chrome_audit {
         assert!(
             source.contains("render_main_view_input_shell("),
             "clipboard must use the shared MainMenuInput shell"
-        );
-        assert!(
-            source.contains("render_main_view_slot_line("),
-            "clipboard must render the shared line above the input"
         );
         assert!(
             source.contains("main_window_footer_slot("),

@@ -39,6 +39,42 @@ fn script_template_catalog_primary_hint() -> SharedString {
 }
 
 impl ScriptListApp {
+    /// Space on a starter: include it in the pending creation, or take it back out.
+    pub(crate) fn toggle_pending_script_template(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.script_template_pending.iter().position(|p| p == id) {
+            self.script_template_pending.remove(i);
+        } else {
+            self.script_template_pending.push(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// What Return creates: every included starter, plus the highlighted one, as one script.
+    pub(crate) fn pending_script_template_creation(
+        &self,
+        highlighted: Option<crate::mcp_resources::ScriptTemplateRef>,
+    ) -> Option<crate::mcp_resources::ScriptTemplateRef> {
+        let mut ids = self.script_template_pending.clone();
+        if let Some(h) = highlighted.as_ref() {
+            if !ids.contains(&h.id) {
+                ids.push(h.id.clone());
+            }
+        }
+        if ids.len() <= 1 {
+            return highlighted;
+        }
+        crate::mcp_resources::find_script_template(&ids.join("+"))
+    }
+
+    /// The starters included so far, by title, in the order they were added.
+    pub(crate) fn pending_script_template_titles(&self) -> Vec<String> {
+        self.script_template_pending
+            .iter()
+            .filter_map(|id| crate::mcp_resources::find_script_template(id))
+            .map(|t| t.title)
+            .collect()
+    }
+
     fn script_template_catalog_row_description(
         template: &crate::mcp_resources::ScriptTemplateRef,
     ) -> String {
@@ -191,9 +227,18 @@ impl ScriptListApp {
                         }
                     }
                     cx.stop_propagation();
-                } else if crate::ui_foundation::is_key_enter(key) {
+                } else if crate::ui_foundation::is_key_space(key) && current_filter.is_empty() && !has_cmd {
+                    // Space adds the highlighted starter to (or removes it from) one pending
+                    // creation; Return then creates a single script from all of them.
                     if let Some(template) = visible.get(current_selected).map(|row| row.template) {
-                        this.show_naming_dialog_for_script_template(template.clone(), window, cx);
+                        this.toggle_pending_script_template(&template.id, cx);
+                    }
+                    cx.stop_propagation();
+                } else if crate::ui_foundation::is_key_enter(key) {
+                    let highlighted = visible.get(current_selected).map(|row| row.template.clone());
+                    if let Some(template) = this.pending_script_template_creation(highlighted) {
+                        this.script_template_pending.clear();
+                        this.show_naming_dialog_for_script_template(template, window, cx);
                     }
                     cx.stop_propagation();
                 } else {
@@ -218,6 +263,7 @@ impl ScriptListApp {
             let visible_for_list: Vec<usize> =
                 visible_rows.iter().map(|row| row.source_index).collect();
             let selected = effective_selected;
+            let pending = self.script_template_pending.clone();
 
             div()
                 .id("script-template-catalog-list")
@@ -232,8 +278,14 @@ impl ScriptListApp {
                         let is_selected = display_ix == selected;
 
                         let description = Self::script_template_catalog_row_description(template);
+                        // An included starter reads as part of the pending creation.
+                        let title = if pending.contains(&template.id) {
+                            format!("✓ {} · included", template.title)
+                        } else {
+                            template.title.clone()
+                        };
 
-                        let item = ListItem::new(template.title.clone(), list_colors)
+                        let item = ListItem::new(title, list_colors)
                             .description_opt(Some(description))
                             .selected(is_selected);
 
@@ -247,6 +299,12 @@ impl ScriptListApp {
                 .into_any_element()
         };
 
+        let pending_titles = self.pending_script_template_titles();
+        let preview_template = if pending_titles.is_empty() {
+            preview_template
+        } else {
+            self.pending_script_template_creation(preview_template)
+        };
         let preview_panel: AnyElement = match &preview_template {
             Some(template) => div()
                 .w_full()

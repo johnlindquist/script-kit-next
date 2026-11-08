@@ -267,7 +267,11 @@ impl IntentLauncher {
             self.shown_top = Some(top.plan.clone());
         }
         for reading in readings {
-            self.shown.insert(reading.key.clone(), reading.plan.clone());
+            // A new response cannot rebind an already displayed key in the same
+            // query/context to a different plan. A new query/context clears this map.
+            self.shown
+                .entry(reading.key.clone())
+                .or_insert_with(|| reading.plan.clone());
         }
     }
 

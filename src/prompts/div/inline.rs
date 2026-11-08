@@ -72,6 +72,11 @@ pub(super) fn append_inline_segments(
             HtmlElement::HorizontalRule => {
                 push_inline_segment(out, "---".to_string(), style.clone())
             }
+            HtmlElement::Progress { value, max } => push_inline_segment(
+                out,
+                format!("{}%", (value / max * 100.0).round()),
+                style.clone(),
+            ),
         }
     }
 }

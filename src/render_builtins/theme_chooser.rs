@@ -2913,6 +2913,20 @@ impl ScriptListApp {
                 self.clear_theme_chooser_controls();
                 self.go_back_or_close(window, cx);
             }
+            "theme_chooser_appearance_auto" | "theme_chooser_appearance_light"
+            | "theme_chooser_appearance_dark" => {
+                use crate::theme::types::AppearanceMode;
+                let (mode, words) = match action_id {
+                    "theme_chooser_appearance_auto" => (
+                        AppearanceMode::Auto,
+                        "Follows the Mac's light and dark appearance",
+                    ),
+                    "theme_chooser_appearance_light" => (AppearanceMode::Light, "Always light"),
+                    _ => (AppearanceMode::Dark, "Always dark"),
+                };
+                self.set_theme_chooser_appearance_mode(mode, "theme_chooser_action_appearance", cx);
+                self.one_window_notice(crate::line_notice::DONE, words, cx);
+            }
             "theme_chooser_remix" => {
                 let remixed = Self::build_theme_chooser_remix(
                     self.theme.as_ref(),

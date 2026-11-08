@@ -43,7 +43,7 @@ fn a_sentence_that_ran_is_a_learned_row_next_time() {
     let rows = win.learned_rows("put t");
     assert_eq!(rows[0].key, "learned:Move Google Chrome to Next Display");
     win.handle(2_000, Event::Text("put t".into()));
-    win.handle(2_000, Event::Names(rows));
+    win.handle(2_000, Event::names("put t", rows));
     assert_eq!(
         win.enter_target(2_000).label,
         "Move Google Chrome to Next Display",
@@ -81,7 +81,7 @@ fn share_my_last_action_offers_copy_link_send_in_the_list() {
     win.handle(1_000, Event::Text("share my last action".into()));
     let share =
         Row::new("act:share-last", "Share my last action").with_act(sk_one_window::RowAct::Share);
-    win.handle(1_000, Event::Names(vec![share]));
+    win.handle(1_000, Event::names("share my last action", vec![share]));
     let out = win.handle(1_100, Event::Key(Key::Enter));
     assert!(
         !out.effects.iter().any(|f| matches!(f, Effect::Run { .. })),

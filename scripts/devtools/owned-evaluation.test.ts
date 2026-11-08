@@ -88,6 +88,22 @@ test("SDK form and arg fixture permissions cannot substitute for one another", (
   }
 });
 
+test("paced typing is only the sealed cold launcher's four fixed printable keys", () => {
+  const {artifact,claim}=fixture();
+  const permit=issueOwnedEvaluationPermit(artifact,claim,["main.launcher-cold"]); consumeOwnedEvaluationPermit(permit);
+  const target={type:"instance",id:initial.windowId,generation:initial.windowGeneration};
+  const control={family:"oneWindow",operation:"typeChatAtCadence",intervalMs:30};
+  const body={operation:"fixtureControl",target,expected:initial,control};
+  const check=(command:Json)=>assertOwnedEvaluationCommand(permit,{type:"design",command});
+  for(const intervalMs of [30,60,120]) expect(()=>check({...body,control:{...control,intervalMs}})).not.toThrow();
+  for(const change of [{intervalMs:0},{intervalMs:1},{intervalMs:31},{intervalMs:"30"},{text:"enter"},{modifiers:["cmd"]},{repeat:9}])
+    expect(()=>check({...body,control:{...control,...change}})).toThrow("invalid owned paced-chat fixture control");
+  expect(()=>check({...body,native:true})).toThrow("invalid owned paced-chat fixture control");
+  expect(()=>check({...body,expected:{...initial,windowId:"other"}})).toThrow("exact target expectation required");
+  const wrong=issueOwnedEvaluationPermit(artifact,claim,["main.script-list"]); consumeOwnedEvaluationPermit(wrong);
+  expect(()=>assertOwnedEvaluationCommand(wrong,{type:"design",command:body})).toThrow("invalid owned paced-chat fixture control");
+});
+
 test("owned scheduled capture admits exact expectations and rejects malformed or widened payloads", () => {
   const { artifact, claim } = fixture();
   const permit = issueOwnedEvaluationPermit(artifact, claim, ["main-search-contract"]); consumeOwnedEvaluationPermit(permit);
@@ -387,6 +403,23 @@ function clientFixture(captureBytes: Json = { pngBase64: capturePng }, alterAtom
   const Constructor = OwnedEvaluationClient as unknown as new (driver: Driver) => OwnedEvaluationClient;
   return { client: new Constructor(driver as unknown as Driver), requests, changeState: () => { current = { ...current, dataGeneration: current.dataGeneration + 1 }; } };
 }
+
+test("a deferred GPUI refusal is identified only when both receipts rule out dispatch", async () => {
+  for (const dispatched of [false, true]) {
+    const { client } = clientFixture();
+    const target = await client.mount("main.script-list");
+    const request = client.driver.request.bind(client.driver);
+    client.driver.request = async (command, options) => {
+      const r = await request(command, options);
+      if(command.type === "simulateGpuiEvent") {
+        Object.assign(r, {success:false,errorCode:"stale_target_identity",dispatchCompleted:dispatched});
+        r.actionReceipt.dispatchCompleted=false;
+      }
+      return r;
+    };
+    await expect(client.act(target,{type:"key",key:"x",text:"x"})).rejects.toThrow(dispatched ? "completed_action_receipt_required" : "stale_target_identity");
+  }
+});
 
 function frameAcknowledgementClientFixture(alter: (reply: Json) => void = () => {}) {
   const fixture = clientFixture();

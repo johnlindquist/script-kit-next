@@ -50,7 +50,8 @@ impl ScriptListApp {
     ) -> AnyElement {
         let render_context = PromptRenderContext::new(self.theme.as_ref(), self.current_design);
         let theme = render_context.theme;
-        let has_actions = self.has_nonempty_sdk_actions();
+        let has_actions = true; // Built-in editor tools are available alongside script actions.
+        let presenting = entity.read(cx).cue().is_some();
 
         tracing::info!(
             surface = "render_prompts::editor",
@@ -155,7 +156,7 @@ impl ScriptListApp {
                                 "{EDITOR_PROMPT_KEY_CONTEXT}: Cmd+K toggles actions (correlation_id={correlation_id})"
                             ),
                         );
-                        this.toggle_arg_actions(cx, window);
+                        this.dispatch_actions_toggle_for_current_view(window, cx, "editor_prompt");
                     },
                     |this, action_id, cx| {
                         this.trigger_action_by_name(action_id, cx);
@@ -261,9 +262,12 @@ impl ScriptListApp {
                     .child(entity),
             )
             // Editor-truthful hint strip footer (native or GPUI)
-            .when_some(self.main_window_footer_slot(editor_footer), |d, footer| {
-                d.child(footer)
-            })
+            .when_some(
+                (!presenting)
+                    .then(|| self.main_window_footer_slot(editor_footer))
+                    .flatten(),
+                |d, footer| d.child(footer),
+            )
             .into_any_element()
     }
 }

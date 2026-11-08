@@ -21,6 +21,7 @@ pub(crate) const ANSWER: &str = "answer";
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HostedView {
     Form(Form),
+    Display(sk_one_window::display::Display),
     Answer(Answer),
     Notes(super::notes::NotesList),
     Personal(super::personal_views::List),
@@ -30,6 +31,7 @@ pub(crate) enum HostedView {
 impl HostedView {
     pub(crate) fn name(&self) -> &'static str {
         match self {
+            HostedView::Display(d) => d.id(),
             HostedView::Form(_) => FORM,
             HostedView::Answer(_) => ANSWER,
             HostedView::Notes(_) => super::notes::NOTES,
@@ -41,6 +43,7 @@ impl HostedView {
     /// The view's header words.
     pub(crate) fn label(&self) -> String {
         match self {
+            HostedView::Display(d) => d.title().into(),
             HostedView::Form(form) => match &form.verb {
                 Verb::Message => "Message".into(),
                 Verb::Remind => "Reminder".into(),
@@ -58,6 +61,7 @@ impl HostedView {
 
     pub(crate) fn enter(&self) -> EnterTarget {
         match self {
+            HostedView::Display(d) => EnterTarget::new("local-display:copy", d.enter_label()),
             HostedView::Form(form) => form.enter(),
             HostedView::Answer(answer) => answer.enter(),
             HostedView::Notes(list) => list.enter(),
@@ -69,6 +73,7 @@ impl HostedView {
     /// How many rows the view draws under its header.
     pub(crate) fn rows(&self) -> usize {
         match self {
+            HostedView::Display(_) => 1,
             HostedView::Form(form) => form.fields.len(),
             HostedView::Answer(answer) => match &answer.shape {
                 Some(sk_one_window::answer::Shape::List { items }) => items.len(),
@@ -107,9 +112,10 @@ impl ScriptListApp {
                 view: from,
                 focus,
                 words,
-                placeholder: self.pending_placeholder.clone().unwrap_or_else(|| {
-                    input.presentation().placeholder().to_string()
-                }),
+                placeholder: self
+                    .pending_placeholder
+                    .clone()
+                    .unwrap_or_else(|| input.presentation().placeholder().to_string()),
             });
             self.pending_placeholder = Some(crate::ROOT_LAUNCHER_PLACEHOLDER.into());
             self.restore_current_view_with_focus(
@@ -174,7 +180,7 @@ impl ScriptListApp {
         cx: &mut Context<Self>,
     ) -> Vec<Event> {
         match self.one_window_hosted_view() {
-            Some(HostedView::Form(_) | HostedView::Answer(_)) => {
+            Some(HostedView::Form(_) | HostedView::Answer(_) | HostedView::Display(_)) => {
                 self.one_window_hosted_key(key, cx)
             }
             Some(HostedView::Reading(_)) if key == Key::Enter => {
@@ -211,6 +217,10 @@ impl ScriptListApp {
     }
 
     fn one_window_hosted_key(&mut self, key: Key, cx: &mut Context<Self>) -> Vec<Event> {
+        let now = self.one_window_now(cx);
+        let mut watch_beat = None;
+        let mut watch_clock = None;
+        let mut clear_guess = false;
         let Some(view) = self.one_window_host.view.as_mut() else {
             return Vec::new();
         };
@@ -230,6 +240,54 @@ impl ScriptListApp {
                 }
                 FormKey::Unused => None,
             },
+            HostedView::Display(model)
+                if model.kind == sk_one_window::display::Kind::Beat && key == Key::Enter =>
+            {
+                let id = uuid::Uuid::new_v4().as_u128();
+                watch_beat = model.toggle_beat(id, now).map(|delay| (id, delay));
+                None
+            }
+            HostedView::Display(model)
+                if model.kind == sk_one_window::display::Kind::Stopwatch && key == Key::Enter =>
+            {
+                let id = uuid::Uuid::new_v4().as_u128();
+                watch_clock = model.toggle_watch(id, now).map(|delay| (id, delay));
+                None
+            }
+            HostedView::Display(model)
+                if model.kind == sk_one_window::display::Kind::Hangman && key == Key::Enter =>
+            {
+                let text = model.text.clone();
+                match model.game.as_mut() {
+                    Some(game) if !game.over() => {
+                        if !matches!(game.guess(&text), sk_one_window::play::Guess::NotALetter) {
+                            clear_guess = true;
+                        }
+                    }
+                    _ => {
+                        model.deal(super::text_tools::random_word());
+                        clear_guess = true;
+                    }
+                }
+                None
+            }
+            HostedView::Display(model) if key == Key::Enter => model.value().map(|value| {
+                crate::runtime_policy::route_text_copy(
+                    crate::runtime_policy::owned_evaluation(),
+                    &value,
+                    |s| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(s.to_owned()));
+                        Ok(())
+                    },
+                )
+                .map(|receipt| Done {
+                    icon: "copy".into(),
+                    title: receipt.feedback(model.copied_label().to_string()),
+                    ..Done::default()
+                })
+                .map_err(|_| "one_window_copy_failed")
+            }),
+            HostedView::Display(_) => None,
             HostedView::Answer(answer) if key == Key::Enter => answer.copy_text().map(|text| {
                 crate::runtime_policy::route_text_copy(
                     crate::runtime_policy::owned_evaluation(),
@@ -251,6 +309,21 @@ impl ScriptListApp {
             | HostedView::Reading(_)
             | HostedView::Personal(_) => None,
         };
+        if let Some((id, delay)) = watch_beat {
+            self.watch_visual_beat(id, delay, cx);
+        }
+        if let Some((id, delay)) = watch_clock {
+            self.watch_stopwatch(id, delay, cx);
+        }
+        if clear_guess {
+            if let Some(HostedView::Display(model)) = self.one_window_host.view.as_mut() {
+                model.text.clear();
+            }
+            self.one_window_host.view_text = Some(String::new());
+            self.one_window_set_input(String::new(), cx);
+            caret_words = None;
+            cx.notify();
+        }
         let mut events = Vec::new();
         if let Some(words) = caret_words {
             self.one_window_host.view_text = Some(words.clone());
@@ -285,6 +358,70 @@ impl ScriptListApp {
             }
         }
         events
+    }
+
+    /// Redraws a running stopwatch about ten times a second while its view stays open.
+    fn watch_stopwatch(&mut self, id: u128, mut delay: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let Ok(Some(next)) = this.update(cx, |app, cx| {
+                if !matches!(app.current_view, crate::AppView::ScriptList)
+                    || app.one_window_hosted_view().is_none()
+                {
+                    return None;
+                }
+                let now = app.one_window_now(cx);
+                let Some(HostedView::Display(model)) = app.one_window_host.view.as_mut() else {
+                    return None;
+                };
+                let next = model.tick_watch(id, now)?;
+                cx.notify();
+                Some(next)
+            }) else {
+                break;
+            };
+            delay = next;
+        })
+        .detach();
+    }
+
+    fn watch_visual_beat(&mut self, id: u128, mut delay: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let Ok(Some(next)) = this.update(cx, |app, cx| {
+                if !matches!(app.current_view, crate::AppView::ScriptList)
+                    || app.one_window_hosted_view().is_none()
+                {
+                    return None;
+                }
+                let now = app.one_window_now(cx);
+                let Some(HostedView::Display(model)) = app.one_window_host.view.as_mut() else {
+                    return None;
+                };
+                if !model.beat.is_some_and(|b| b.id == id) {
+                    return None;
+                }
+                if !script_kit_gpui::is_main_window_visible()
+                    && crate::runtime_policy::owned_evaluation().is_none()
+                {
+                    model.beat = None;
+                    let target = app.one_window_host.view.as_ref()?.enter();
+                    app.one_window_handle(Event::ViewEnter(target), cx);
+                    return None;
+                }
+                let next = model.advance_beat(id, now)?;
+                cx.notify();
+                Some(next)
+            }) else {
+                break;
+            };
+            delay = next;
+        })
+        .detach();
     }
 
     /// What a finished form writes where it lives. A message waits in the line first; the
@@ -336,6 +473,7 @@ impl ScriptListApp {
                     sk_one_window::form::FieldState::Filled
                 };
             }
+            HostedView::Display(d) => d.set_text(text),
             HostedView::Notes(list) => list.typed(text),
             HostedView::Personal(list) => list.typed(text),
             HostedView::Reading(view) => {
@@ -535,7 +673,11 @@ impl ScriptListApp {
     pub(crate) fn one_window_open_note(&mut self, line: String, cx: &mut Context<Self>) {
         self.open_note_in_editor_soon(
             crate::notes::NoteTarget::Append(line),
-            crate::DayPageBack::Leave,
+            if matches!(self.one_window_hosted_view(), Some(HostedView::Notes(_))) {
+                crate::DayPageBack::NotesList
+            } else {
+                crate::DayPageBack::Leave
+            },
             cx,
         );
     }

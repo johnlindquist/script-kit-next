@@ -3,13 +3,17 @@ use crate::components::{FocusablePrompt, FocusablePromptInterceptedKey};
 use gpui_component::scroll::ScrollableElement;
 
 impl Focusable for DivPrompt {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        self.review_focus(cx)
+            .unwrap_or_else(|| self.focus_handle.clone())
     }
 }
 
 impl Render for DivPrompt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(reader) = self.review_view(cx) {
+            return reader;
+        }
         // Get design tokens for the current design variant
         let tokens = get_tokens(self.design_variant);
         let colors = tokens.colors();
@@ -101,7 +105,8 @@ impl Render for DivPrompt {
             .flex_1() // Grow to fill available space to bottom
             .min_h(px(0.)) // Allow shrinking
             .w_full()
-            .child(styled_content);
+            .child(styled_content)
+            .when_some(self.margin_notes(cx), |d, notes| d.child(notes));
 
         let content_styled = if let Some(ref classes) = self.container_options.container_classes {
             apply_tailwind_styles(content_base, classes)
@@ -152,8 +157,17 @@ impl Render for DivPrompt {
                         false
                     }
                 },
-                |this, event, _window, cx| {
+                |this, event, window, cx| {
                     let modifiers = &event.keystroke.modifiers;
+                    if modifiers.platform
+                        && !modifiers.alt
+                        && !modifiers.control
+                        && event.keystroke.key.eq_ignore_ascii_case("a")
+                    {
+                        this.enter_review(true, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if modifiers.platform || modifiers.control || modifiers.alt {
                         return;
                     }
@@ -164,5 +178,6 @@ impl Render for DivPrompt {
                     }
                 },
             )
+            .into_any_element()
     }
 }

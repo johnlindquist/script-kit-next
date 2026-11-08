@@ -1588,9 +1588,15 @@ fn build_sdk_function_refs() -> Vec<SdkFunctionRef> {
             "prompts",
         ),
         SdkFunctionRef::supported(
+            "progress",
+            "await div(`<progress value=\"3\" max=\"10\"></progress>`)",
+            "Show how far along an activity is: a progress bar in div() HTML fills to value of max and shows the percent done.",
+            "prompts",
+        ),
+        SdkFunctionRef::supported(
             "drop",
             "await drop(): Promise<FileInfo[]>",
-            "Accept drag-and-drop files from the user.",
+            "Accept drag-and-drop files from the user, including a drawing or sketch saved as an image, so an answer can be a picture instead of typed words.",
             "prompts",
         ),
         SdkFunctionRef::supported(
@@ -3182,10 +3188,67 @@ pub fn format_script_template_markdown(template: &ScriptTemplateRef) -> String {
 /// back into the in-memory [`ScriptTemplateRef`] consumed by
 /// [`render_script_template_file`].
 pub fn find_script_template(id: &str) -> Option<ScriptTemplateRef> {
+    if id.contains('+') {
+        let parts: Option<Vec<_>> = id.split('+').map(find_script_template).collect();
+        return combine_script_templates(&parts?);
+    }
     build_script_templates_document()
         .templates
         .into_iter()
         .find(|template| template.id == id)
+}
+
+/// The code of a starter after its import and metadata header.
+fn script_template_code(body: &str) -> &str {
+    match body.find("\n};\n") {
+        Some(end) if body.contains("export const metadata") => {
+            body[end + 4..].trim_start_matches('\n')
+        }
+        _ => body,
+    }
+}
+
+/// Several starters as one script: the first starter's header, then each starter's code in
+/// its own block so their names never collide. Its id joins theirs with `+`.
+pub fn combine_script_templates(parts: &[ScriptTemplateRef]) -> Option<ScriptTemplateRef> {
+    let (first, rest) = parts.split_first()?;
+    if rest.is_empty() {
+        return Some(first.clone());
+    }
+    let header_end = first.body_template.len() - script_template_code(&first.body_template).len();
+    let mut body = first.body_template[..header_end].to_string();
+    for part in parts {
+        body.push_str(&format!("// From the {} starter\n{{\n", part.title));
+        for line in script_template_code(&part.body_template).lines() {
+            body.push_str(&if line.is_empty() {
+                String::new()
+            } else {
+                format!("  {line}")
+            });
+            body.push('\n');
+        }
+        body.push_str("}\n\n");
+    }
+    let titles = parts
+        .iter()
+        .map(|p| p.title.as_str())
+        .collect::<Vec<_>>()
+        .join(" + ");
+    Some(ScriptTemplateRef {
+        id: parts
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>()
+            .join("+"),
+        title: titles.clone(),
+        description: format!("One script combining {titles}"),
+        category: first.category.clone(),
+        filename_hint: first.filename_hint.clone(),
+        body_template: body.trim_end().to_string() + "\n",
+        metadata_defaults: ScriptTemplateMetadataDefaults {
+            description: Some(format!("Combines {titles}")),
+        },
+    })
 }
 
 pub(crate) fn build_sdk_reference_document() -> SdkReferenceDocument {

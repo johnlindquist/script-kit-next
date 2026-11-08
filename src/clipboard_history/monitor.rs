@@ -413,6 +413,11 @@ fn capture_clipboard_content(
         return;
     }
 
+    if super::extras::recording_paused() {
+        debug!("clipboard_capture_skipped_recording_paused");
+        return;
+    }
+    let source_app = crate::frontmost_app_tracker::get_last_real_app();
     let source_bundle_id = crate::frontmost_app_tracker::get_last_real_app_bundle_id();
     let generation = super::change_detection::get_pasteboard_change_count();
     let pre_capture = ClipboardPreCaptureProbe::live();
@@ -456,6 +461,13 @@ fn capture_clipboard_content(
                     ) {
                         TextCaptureOutcome::Stored(entry_id) => {
                             debug!(entry_id = %entry_id, "Added text entry to history");
+                            if let Err(error) = super::extras::set_entry_source(
+                                &entry_id,
+                                source_app.as_ref().map(|a| a.name.as_str()),
+                                source_bundle_id.as_deref(),
+                            ) {
+                                debug!(error = %error, "clipboard_source_app_not_recorded");
+                            }
                             remember_tab_copy(generation, &entry_id);
                             process_text_sediment(&entry_id, &text, chrono::Utc::now());
                             *last_text_hash = Some(text_hash);

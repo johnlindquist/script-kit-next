@@ -217,7 +217,7 @@ impl Display {
                     Some(_) => "Start again",
                     None => "Start",
                 }
-                .into()
+                .into();
             }
             Kind::Hangman => {
                 return match &self.game {
@@ -227,7 +227,7 @@ impl Display {
                         None => "Type one letter".into(),
                     },
                     None => "New word".into(),
-                }
+                };
             }
             _ => {}
         }

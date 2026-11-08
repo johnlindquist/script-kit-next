@@ -79,6 +79,35 @@ pub struct TrayShortcuts {
     pub agent_chat: Option<Accelerator>,
 }
 
+impl TrayShortcuts {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            main: main_shortcut_accelerator(&config.hotkey),
+            notes: config
+                .get_notes_hotkey()
+                .as_ref()
+                .and_then(main_shortcut_accelerator),
+            agent_chat: config
+                .get_ai_hotkey()
+                .as_ref()
+                .and_then(main_shortcut_accelerator),
+        }
+    }
+}
+
+#[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
+pub mod owned_menu;
+#[cfg(all(feature = "owned-ui-evaluation", not(target_os = "macos")))]
+pub mod owned_menu {
+    pub fn observe(
+        _: &crate::config::Config,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> anyhow::Result<(serde_json::Value, Option<super::TrayMenuAction>)> {
+        anyhow::bail!("macos_native_menu_unavailable")
+    }
+}
+
 /// Which tray rows currently display a configured shortcut — kept alongside
 /// the observation source so DevTools/MCP snapshots stay in lockstep with the
 /// real menu.

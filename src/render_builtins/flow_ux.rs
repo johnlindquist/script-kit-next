@@ -1385,9 +1385,9 @@ impl ScriptListApp {
         let menu_def = self.current_main_menu_theme.def();
         let shell = menu_def.shell;
         let header = if meta.selected_is_archived() {
-            crate::components::main_view_chrome::MainViewHeaderChrome::context_only(
-                menu_def,
-                self.render_main_view_slot_line(menu_def),
+            crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
+                menu_def, self.render_view_band(cx),
+                self.body_context_top(menu_def),
             )
         } else {
             self.render_builtin_main_input_header(trailing, cx)

@@ -192,7 +192,7 @@ pub(crate) enum MainMenuSelectionOrigin {
     Restoration,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MainMenuPointerPress {
     pub(crate) query: RootSearchQueryStamp,
     pub(crate) stable_key: String,
@@ -277,6 +277,10 @@ struct MainMenuResultCacheState {
     committed_rows: Arc<[MainMenuRowProjection]>,
     committed_calculator: Option<crate::calculator::CalculatorInlineResult>,
     committed_query: Option<RootSearchQueryStamp>,
+    committed_words: String,
+    // Only offered choices acquire aim protection. Bootstrap publications and
+    // the list behind a different view are not an offer in the current view.
+    presented_choice: Option<(RootSearchQueryStamp, u64, bool, String)>,
     selection_intent: MainMenuSelectionIntent,
     viewport_intent: MainMenuViewportIntent,
     result_revision: u64,
@@ -310,6 +314,8 @@ impl Default for MainMenuResultCacheState {
             committed_rows: Arc::from([]),
             committed_calculator: None,
             committed_query: None,
+            committed_words: String::new(),
+            presented_choice: None,
             selection_intent: MainMenuSelectionIntent::default(),
             viewport_intent: MainMenuViewportIntent::default(),
             result_revision: 0,
@@ -471,6 +477,7 @@ impl MainMenuResultCacheState {
         query_text: &str,
         mut ranking_evidence: scripts::command_contract::MainMenuRankingEvidenceMap,
         keep_displayed_rows: bool,
+        retired: Option<&std::collections::HashSet<String>>,
     ) -> Result<(), String> {
         let mut display_items = Vec::with_capacity(grouped_items.len());
         let mut source_statuses = Vec::new();
@@ -498,6 +505,12 @@ impl MainMenuResultCacheState {
             calculator.as_ref(),
             query_text,
         )?;
+        for row in &mut rows {
+            if retired.is_some_and(|keys| keys.contains(&row.stable_key)) {
+                row.stale = true;
+                row.eligibility = crate::list_item::RowEligibility::disabled_explanation();
+            }
+        }
         if keep_displayed_rows && self.committed_query == Some(query) {
             scripts::main_menu_rows::preserve_displayed_main_menu_rows(
                 &self.cached_grouped_items,
@@ -531,6 +544,7 @@ impl MainMenuResultCacheState {
         self.committed_rows = rows.into();
         self.committed_calculator = calculator;
         self.committed_query = Some(query);
+        query_text.clone_into(&mut self.committed_words);
         self.ranking_evidence = ranking_evidence;
         self.grouped_cache_key = computed_filter_text;
         #[expect(
@@ -874,6 +888,7 @@ impl ScriptListApp {
         else {
             return false;
         };
+        if row.stale && matches!(origin, MainMenuSelectionOrigin::Pointer | MainMenuSelectionOrigin::Agent) { return false; }
         let deliberate = matches!(
             origin,
             MainMenuSelectionOrigin::Keyboard
@@ -923,14 +938,27 @@ impl ScriptListApp {
             self.invalidate_preview_cache();
             self.invalidate_main_window_preflight();
             self.mark_main_data_changed();
-            self.one_window_follow_host_selection(cx);
+            if deliberate {
+                self.one_window_follow_host_selection(cx);
+            }
         }
         true
     }
 
     pub(crate) fn reconcile_main_menu_selection_intent(&mut self) -> bool {
         let previous = self.selected_index;
+        let view = self.one_window.views().revision();
+        let staged = self.one_window.staged().is_some();
         let cache = &mut self.main_menu_result_caches;
+        if let MainMenuSelectionIntent::AutomaticAnchor { stable_key } = &cache.selection_intent {
+            let presented = cache.presented_choice.as_ref().is_some_and(|(query, owner, panel, key)|
+                Some(*query) == cache.committed_query && *owner == view && *panel == staged && key == stable_key);
+            // Until the first offered frame in this scope, rank the actual
+            // default (including a newly ready subject panel), not a boot row.
+            if !presented {
+                cache.selection_intent = MainMenuSelectionIntent::AutomaticTop;
+            }
+        }
         let (selected, anchor_removed) =
             cache
                 .selection_intent
@@ -962,7 +990,20 @@ impl ScriptListApp {
         changed
     }
 
+    pub(crate) fn note_presented_main_menu_choice(&mut self, index: usize) {
+        let view = self.one_window.views().revision();
+        let staged = self.one_window.staged().is_some();
+        let cache = &mut self.main_menu_result_caches;
+        if let (Some(query), MainMenuSelectionIntent::AutomaticAnchor { stable_key }) = (cache.committed_query, &cache.selection_intent) {
+            if !cache.presented_choice.as_ref().is_some_and(|(q,v,s,k)| *q == query && *v == view && *s == staged && k == stable_key) &&
+                cache.committed_rows.iter().any(|r| r.grouped_index == index && r.eligibility.selectable && &r.stable_key == stable_key) {
+                cache.presented_choice = Some((query, view, staged, stable_key.clone()));
+            }
+        }
+    }
+
     pub(crate) fn reset_main_menu_selection_intent(&mut self) {
+        self.main_menu_result_caches.presented_choice = None;
         self.main_menu_result_caches.selection_intent = MainMenuSelectionIntent::AutomaticTop;
         #[expect(
             clippy::expect_used,
@@ -1337,6 +1378,10 @@ pub(crate) struct ScriptListApp {
     /// Focused clipboard entry ID for action handling in ClipboardHistoryView
     #[allow(dead_code)]
     focused_clipboard_entry_id: Option<String>,
+    /// The clipping being labelled: the main input holds its label until Return or Esc.
+    clipboard_label_edit: Option<String>,
+    /// Starters included (Space) in one pending creation in the template chooser.
+    script_template_pending: Vec<String>,
     /// P0 FIX: Cached windows for WindowSwitcherView (avoids cloning per frame)
     cached_windows: Vec<window_control::WindowInfo>,
     /// Cached browser tabs for BrowserTabsView (avoids repeated AppleScript calls while open)
@@ -1385,6 +1430,9 @@ pub(crate) struct ScriptListApp {
     selected_index: usize,
     // Main-menu selection and viewport intent live with their committed row revisions.
     pub(crate) main_menu_pointer_press: Option<MainMenuPointerPress>,
+    /// Last physically aimed-at point. Repainting or hovering a successor at
+    /// the same point cannot give that successor permission to take the click.
+    pub(crate) main_menu_pointer_aim: Option<(gpui::Point<gpui::Pixels>, MainMenuPointerPress)>,
     /// Main menu filter text (mirrors gpui-component input state)
     filter_text: String,
     /// Inline calculator result derived from filter_text when expression is math-like
@@ -1894,6 +1942,15 @@ pub(crate) struct ScriptListApp {
     focus_coordinator: focus_coordinator::FocusCoordinator,
     /// bun isn't on this Mac: the empty list leads with a "Needs setup" row.
     bun_missing: bool,
+    /// "Set Up Permissions" lists every permission under "Needs setup", until the user goes on
+    /// without the rest or every one is on.
+    permission_setup_every: bool,
+    /// Permissions the user chose to go on without (`permission-onboarding.json`).
+    permission_setup_declined: Vec<crate::permissions_wizard::PermissionKind>,
+    /// The 2s status refresh for "Needs setup" is running.
+    permission_setup_refreshing: bool,
+    /// The permissions "Needs setup" listed when the refresh last looked.
+    permission_setup_shown: Vec<sk_one_window::Row>,
     // Scroll stabilization: track last scrolled-to index for each scroll handle
     #[allow(dead_code)]
     last_scrolled_main: Option<usize>,

@@ -266,7 +266,7 @@ mod tests {
             .nth(1)
             .and_then(|body| body.split("\n    }").next())
             .expect("reset_to_script_list should exist in app_impl/registries_state.rs");
-        assert!(entry.contains("self.reset_to_script_list_impl(cx)"));
+        assert!(entry.contains("self.reset_to_script_list_impl("));
         let body = content
             .split("fn reset_to_script_list_impl(")
             .nth(1)

@@ -1827,7 +1827,7 @@ mod from_dialog_builtin_action_validation_tests_2 {
     }
 
     #[test]
-    fn clipboard_image_has_more_actions_than_text() {
+    fn clipboard_image_and_text_offer_type_specific_commands() {
         let text_entry = ClipboardEntryInfo {
             id: "t".into(),
             content_type: ContentType::Text,
@@ -1844,14 +1844,8 @@ mod from_dialog_builtin_action_validation_tests_2 {
             image_dimensions: Some((10, 10)),
             frontmost_app_name: None,
         };
-        let text_count = get_clipboard_history_context_actions(&text_entry).len();
-        let image_count = get_clipboard_history_context_actions(&image_entry).len();
-        assert!(
-            image_count > text_count,
-            "Image ({}) should have more actions than text ({})",
-            image_count,
-            text_count
-        );
+        crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+        crate::actions::clipboard_inventory::assert_standard_actions(&image_entry);
     }
 
     // =========================================================================
@@ -5357,7 +5351,7 @@ mod from_dialog_builtin_action_validation_tests_4 {
     // =========================================================================
 
     #[test]
-    fn clipboard_image_has_strictly_more_actions_than_text() {
+    fn clipboard_image_and_text_offer_type_specific_commands() {
         let text_entry = ClipboardEntryInfo {
             id: "t1".to_string(),
             content_type: ContentType::Text,
@@ -5374,14 +5368,8 @@ mod from_dialog_builtin_action_validation_tests_4 {
             image_dimensions: Some((800, 600)),
             frontmost_app_name: None,
         };
-        let text_actions = get_clipboard_history_context_actions(&text_entry);
-        let image_actions = get_clipboard_history_context_actions(&image_entry);
-        assert!(
-            image_actions.len() > text_actions.len(),
-            "Image should have more actions than text: {} > {}",
-            image_actions.len(),
-            text_actions.len()
-        );
+        crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+        crate::actions::clipboard_inventory::assert_standard_actions(&image_entry);
     }
 
     #[test]
@@ -7668,7 +7656,7 @@ mod from_dialog_builtin_action_validation_tests_5 {
         }
 
         #[test]
-        fn clipboard_text_unpinned_action_count() {
+        fn clipboard_text_unpinned_action_inventory() {
             let entry = ClipboardEntryInfo {
                 id: "e6".into(),
                 content_type: ContentType::Text,
@@ -7677,19 +7665,11 @@ mod from_dialog_builtin_action_validation_tests_5 {
                 image_dimensions: None,
                 frontmost_app_name: None,
             };
-            let actions = get_clipboard_history_context_actions(&entry);
-            // On macOS: paste, copy, paste_keep_open, share, attach_ai, quick_look,
-            //           pin, keep_in_today, save_snippet, save_file, delete, delete_multiple,
-            //           delete_all = 13
-            // Non-macOS: no quick_look = 12
-            #[cfg(target_os = "macos")]
-            assert_eq!(actions.len(), 14);
-            #[cfg(not(target_os = "macos"))]
-            assert_eq!(actions.len(), 12);
+            crate::actions::clipboard_inventory::assert_standard_actions(&entry);
         }
 
         #[test]
-        fn clipboard_image_pinned_action_count() {
+        fn clipboard_image_pinned_action_inventory() {
             let entry = ClipboardEntryInfo {
                 id: "e7".into(),
                 content_type: ContentType::Image,
@@ -7698,16 +7678,7 @@ mod from_dialog_builtin_action_validation_tests_5 {
                 image_dimensions: Some((100, 100)),
                 frontmost_app_name: None,
             };
-            let actions = get_clipboard_history_context_actions(&entry);
-            // Images do NOT get save_snippet (text-only); they get ocr instead.
-            // On macOS: paste, copy, paste_keep_open, share, attach_ai, quick_look,
-            //           open_with, annotate_cleanshot, upload_cleanshot, unpin, keep_in_today,
-            //           ocr, save_file, delete, delete_multiple, delete_all = 16
-            #[cfg(target_os = "macos")]
-            assert_eq!(actions.len(), 17);
-            // Non-macOS: no quick_look, open_with, annotate_cleanshot, upload_cleanshot = 12
-            #[cfg(not(target_os = "macos"))]
-            assert_eq!(actions.len(), 12);
+            crate::actions::clipboard_inventory::assert_standard_actions(&entry);
         }
 
         // =========================================================================
@@ -11998,17 +11969,11 @@ mod from_dialog_builtin_action_validation_tests_7 {
         }
 
         #[test]
-        fn clipboard_image_has_more_actions_than_text() {
+        fn clipboard_image_and_text_offer_type_specific_commands() {
             let text = make_text_entry(false, None);
             let img = make_image_entry(false);
-            let text_actions = get_clipboard_history_context_actions(&text);
-            let img_actions = get_clipboard_history_context_actions(&img);
-            assert!(
-                img_actions.len() > text_actions.len(),
-                "Image ({}) should have more actions than text ({})",
-                img_actions.len(),
-                text_actions.len()
-            );
+            crate::actions::clipboard_inventory::assert_standard_actions(&text);
+            crate::actions::clipboard_inventory::assert_standard_actions(&img);
         }
 
         // ============================================================
@@ -14009,17 +13974,11 @@ mod from_dialog_builtin_action_validation_tests_8 {
         }
 
         #[test]
-        fn clipboard_image_has_more_actions_than_text() {
+        fn clipboard_image_and_text_offer_type_specific_commands() {
             let text_entry = make_clipboard_entry(ContentType::Text, false, None);
             let image_entry = make_clipboard_entry(ContentType::Image, false, None);
-            let text_actions = get_clipboard_history_context_actions(&text_entry);
-            let image_actions = get_clipboard_history_context_actions(&image_entry);
-            assert!(
-                image_actions.len() > text_actions.len(),
-                "Image ({}) should have more actions than text ({})",
-                image_actions.len(),
-                text_actions.len()
-            );
+            crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+            crate::actions::clipboard_inventory::assert_standard_actions(&image_entry);
         }
 
         // ============================================================
@@ -18635,8 +18594,12 @@ mod from_dialog_builtin_action_validation_tests_10 {
             let a = find_action(&actions, "clip:clipboard_paste").unwrap();
             assert_eq!(
                 a.description.as_deref(),
-                Some("Copies to clipboard and pastes to the focused app")
+                Some("Copies plain text to the clipboard, then pastes it without formatting")
             );
+            let image = make_clipboard_entry(ContentType::Image, false, None);
+            let actions = get_clipboard_history_context_actions(&image);
+            let image_paste = find_action(&actions,"clip:clipboard_paste").unwrap();
+            assert!(!image_paste.description.as_deref().unwrap().contains("plain text"));
         }
 
         #[test]

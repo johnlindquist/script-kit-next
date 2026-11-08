@@ -47,6 +47,9 @@ pub struct Row {
     /// Match strength, 0..=100. Names below [`WEAK_SCORE`] never own Enter.
     #[serde(default = "full_score")]
     pub score: u8,
+    /// The current input exactly names this command by a user-defined alias. Query-local, not a stored preference.
+    #[serde(skip)]
+    pub exact_alias: bool,
     /// A sentence learned from an earlier run: always strong.
     #[serde(default)]
     pub learned: bool,
@@ -150,6 +153,6 @@ impl Row {
 
     /// A name strong enough to own Enter.
     pub fn is_strong(&self) -> bool {
-        self.learned || self.score >= WEAK_SCORE
+        self.exact_alias || self.learned || self.score >= WEAK_SCORE
     }
 }

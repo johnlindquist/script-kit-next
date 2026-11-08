@@ -27,8 +27,12 @@ function terminalResult(schedule: SearchSchedule): SearchScheduleResult {
 
 test("finite inventory covers all cases, each provider timing, both pair orders, same turn and cohort permutations", () => {
   const spec = searchContractSpec();
-  expect(spec.issues).toEqual([]); expect(spec.cases).toHaveLength(29);
-  expect(spec.schedules).toHaveLength(1006);
+  expect(spec.issues).toEqual([]); expect(spec.cases).toHaveLength(31);
+  expect(spec.schedules).toHaveLength(1008);
+  for (const id of ["stationary-point-replacement", "pointer-down-publication-up"]) {
+    expect(spec.cases.some(c => c.id === id)).toBe(true);
+    expect(spec.schedules.filter(s => s.caseId === id)).toHaveLength(1);
+  }
   for (const provider of SEARCH_PROVIDERS) {
     for (const timing of ["before-initial-commit", "after-initial-commit", "after-deliberate-selection", "after-superseding-query", "after-owner-retirement"])
       expect(spec.schedules.some(s => s.id === `publisher-orders/${provider}/${timing}`)).toBe(true);
@@ -112,8 +116,8 @@ test("inapplicable criteria are non-proof and a single-owner drain is not an exe
     assertions: schedule.assertions.map(id => ({ id, pass: true })), notApplicableAssertions: schedule.notApplicableAssertions,
   });
   const coverage = accountSearchCoverage(spec.schedules, complete);
-  expect(coverage.complete).toBe(true); expect(coverage.generated).toBe(1006); expect(coverage.executed).toBe(1005);
-  expect(coverage.eligible).toBe(1005); expect(coverage.caseCriteria.every(criterion => criterion.complete)).toBe(true);
+  expect(coverage.complete).toBe(true); expect(coverage.generated).toBe(1008); expect(coverage.executed).toBe(1007);
+  expect(coverage.eligible).toBe(1007); expect(coverage.caseCriteria.every(criterion => criterion.complete)).toBe(true);
   expect(accountSearchCoverage(spec.schedules, complete.slice(1)).complete).toBe(false);
 });
 test("terminal case coverage joins native receipts across all providers, outcomes and both intents", () => {
@@ -1103,4 +1107,20 @@ test("unclean shard closure is retained before stopping and never launches a rep
     expect(journey.cleanup.failureCodes).toContain("fixture-drain-failed"); expect(journey.error).toBe("INVALID_CLEANUP");
     expect(journey.shardReferences).toHaveLength(1); expect(journey.pass).toBe(false);
   } finally { fixture.launch.mockRestore(); }
+});
+
+
+test("stationary replacement declares the pointer route and preserved explicit anchor it exercises", () => {
+  expect(SEARCH_CASES.find(c => c.id === "stationary-point-replacement")).toMatchObject({
+    inputRoute: "gpui-pointer", publicationPolicy: "visible", selectionIntent: "explicit-anchor", viewportIntent: "preserve",
+  });
+});
+
+test("finite inventory rejects invalid policies even when TypeScript is not checked", () => {
+  const spec = searchContractSpec();
+  for (const field of ["inputRoute", "publicationPolicy", "selectionIntent", "viewportIntent"] as const) {
+    const cases = structuredClone(spec.cases);
+    (cases[0] as unknown as Record<string, unknown>)[field] = "undeclared";
+    expect(searchInventoryIssues(cases, spec.schedules)).toContain(`invalid-${field}:${cases[0]!.id}`);
+  }
 });

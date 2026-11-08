@@ -1,5 +1,8 @@
 use super::*;
-use validation::{build_filename, build_submit_payload, derive_naming_state, normalize_extension};
+use validation::{
+    build_filename, build_submit_payload, derive_naming_state, kebab_case_filename_stem,
+    normalize_extension,
+};
 
 /// A starter template selected in the
 /// [`crate::main_sections::app_view_state::AppView::ScriptTemplateCatalogView`]
@@ -83,6 +86,11 @@ pub struct NamingPrompt {
     pub filename_stem: String,
     pub filename: String,
     pub validation_error: Option<NamingValidationError>,
+    /// A filename stem the user typed; it stops following the display name once set.
+    pub custom_filename_stem: Option<String>,
+    /// Tab moves between the display name and the filename.
+    pub filename_focused: bool,
+    pub(super) filename_editor: Option<Entity<crate::components::FormTextField>>,
     pub focus_handle: FocusHandle,
     pub on_submit: SubmitCallback,
     pub theme: Arc<theme::Theme>,
@@ -112,6 +120,9 @@ impl NamingPrompt {
             filename_stem: String::new(),
             filename: String::new(),
             validation_error: None,
+            custom_filename_stem: None,
+            filename_focused: false,
+            filename_editor: None,
             focus_handle,
             on_submit,
             theme,
@@ -133,12 +144,72 @@ impl NamingPrompt {
         let state =
             derive_naming_state(&self.friendly_name, &self.extension, &self.target_directory);
         self.friendly_name_trimmed = state.friendly_name_trimmed;
-        self.filename_stem = state.filename_stem;
-        self.filename = state.filename;
         self.validation_error = state.validation_error;
+        match self
+            .custom_filename_stem
+            .as_deref()
+            .map(kebab_case_filename_stem)
+        {
+            Some(stem) => {
+                self.filename = build_filename(&stem, &self.extension);
+                if stem.is_empty() {
+                    self.validation_error = Some(NamingValidationError::EmptyName);
+                } else if self.target_directory.join(&self.filename).exists() {
+                    self.validation_error = Some(NamingValidationError::DuplicateFilename {
+                        filename: self.filename.clone(),
+                        target_directory: self.target_directory.clone(),
+                    });
+                } else if matches!(
+                    self.validation_error,
+                    Some(NamingValidationError::DuplicateFilename { .. })
+                ) {
+                    self.validation_error = None;
+                }
+                self.filename_stem = stem;
+            }
+            None => {
+                self.filename_stem = state.filename_stem;
+                self.filename = state.filename;
+            }
+        }
+    }
+
+    /// The filename stem as shown in its own field: what was typed, or the generated one.
+    pub fn filename_field_value(&self) -> String {
+        self.custom_filename_stem
+            .clone()
+            .unwrap_or_else(|| self.filename_stem.clone())
+    }
+
+    /// Edits the filename by hand; it keeps that name while the display name changes.
+    pub fn set_filename_input(&mut self, text: String, cx: &mut Context<Self>) {
+        self.custom_filename_stem = Some(text);
+        self.refresh_derived_state();
+        cx.notify();
+    }
+
+    /// Tab: the other field takes the typing.
+    pub fn toggle_field_focus(&mut self, cx: &mut Context<Self>) {
+        self.filename_focused = !self.filename_focused;
+        // The generated name is selected, so typing a stable filename replaces it.
+        let target = if self.filename_focused {
+            self.filename_editor.as_ref()
+        } else {
+            self.editor.as_ref()
+        };
+        if let Some(editor) = target {
+            editor.update(cx, |field, cx| field.select_whole_value(cx));
+        }
+        cx.notify();
     }
 
     pub fn set_input(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.filename_focused {
+            if self.filename_field_value() != text {
+                self.set_filename_input(text, cx);
+            }
+            return;
+        }
         if self.friendly_name == text {
             return;
         }

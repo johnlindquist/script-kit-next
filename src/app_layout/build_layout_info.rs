@@ -222,14 +222,12 @@ impl ScriptListApp {
                 )),
         );
 
-        let context_outset_x = menu_def.header_info_bar.context_edge_outset_x;
         components.push(
             LayoutComponentInfo::new("MainViewContextZone", LayoutComponentType::Container)
                 .with_bounds(
                     main_x + header_metrics.context_x,
                     main_y + header_metrics.context_y,
-                    (main_width - shell_horizontal_padding * 2.0 + context_outset_x * 2.0)
-                        .max(0.0),
+                    main_width,
                     header_metrics.context_height,
                 )
                 .with_visual_style(
@@ -243,12 +241,12 @@ impl ScriptListApp {
                 .with_depth(2)
                 .with_parent("MainViewHeader")
                 .with_explanation(
-                    "Three-zone launcher context row: cwd/Tab and agent-model/Shift+Tab live above the query input."
+                    "The context and action tabs occupy a fixed band below the input."
                         .to_string(),
                 ),
         );
 
-        let input_width = (main_width - (shell_horizontal_padding * 2.0)).max(0.0);
+        let input_width = main_width;
         let input_text_inset_left =
             crate::components::main_view_chrome::main_view_input_text_inset_left(menu_def);
         if let Some(input_height) = header_metrics.input_height {
@@ -291,8 +289,7 @@ impl ScriptListApp {
                     .with_depth(2)
                     .with_parent("MainViewHeader")
                     .with_explanation(format!(
-                        "Shared main-view input fills the header width. Width = window({}) - horizontal padding({} * 2) = {}px.",
-                        window_width, shell_horizontal_padding, input_width
+                        "Shared main-view input fills the header width ({}px).", input_width
                     )),
             );
         }
@@ -1666,6 +1663,13 @@ impl ScriptListApp {
             };
         }
 
+        if let AppView::NotesBrowseView { search } = &self.current_view {
+            if search.sheet.is_some() || search.topic.is_some() || !search.preview_visible {
+                let (name,kind) = if search.topic.is_some(){("NotebookTopicForm", LayoutComponentType::Panel)} else if search.sheet.is_some() { ("NotebookSheetSurface", LayoutComponentType::Panel) } else { ("NotebookTitlesList", LayoutComponentType::List) };
+                components.push(LayoutComponentInfo::new(name,kind).with_bounds(0.0,content_top,window_width,content_height).with_flex_column().with_depth(2).with_parent("MainViewMain"));
+                return LayoutInfo {window_width,window_height,prompt_type:prompt_type.to_string(),components,fidelity:None,handler_form:None,timestamp:chrono::Utc::now().to_rfc3339()};
+            }
+        }
         if matches!(self.current_view, AppView::NotesBrowseView { .. }) {
             // GEO-009 ledgered legacy caller: AttachmentPortal.
             let portal_row_metrics = crate::list_item::metrics::resolved_legacy_metrics_for_caller(

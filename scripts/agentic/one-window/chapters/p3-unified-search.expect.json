@@ -1,66 +1,66 @@
 {
  "empty": {
-  "header": "NEEDS SETUP",
+  "header": "Needs setup",
   "enter": null,
   "view": null
  },
  "typed-note-matches-and-fallbacks": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open Notes",
   "view": null
  },
  "down-1": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open File",
   "view": null
  },
  "down-2": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open Note",
   "view": null
  },
  "on-see-all": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ See All",
   "view": null
  },
  "all-results-view": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open Notes",
   "view": "all-results"
  },
  "view-down-names-file": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open File",
   "view": "all-results"
  },
  "view-up-names-notes": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open Notes",
   "view": "all-results"
  },
  "enter-runs-highlighted-open-notes": {
-  "header": "NOTE · Today",
-  "enter": "↵ Write a line first",
-  "view": "note"
+  "header": "Notes · by last changed · Tab to change",
+  "enter": "↵ Open Note",
+  "view": "notes"
  },
  "esc-to-all-results": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ Open Notes",
   "view": "all-results"
  },
  "back-to-note": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ See All",
   "view": null
  },
  "select-all": {
-  "header": "MATCHES",
+  "header": "Matches",
   "enter": "↵ See All",
   "view": null
  },
  "typed-url": {
-  "header": "JEV · ⌘1–2",
+  "header": "Jev · ⌘1–2",
   "enter": "↵ Ask the model: “https://example.com”",
   "view": null
  }

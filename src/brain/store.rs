@@ -333,6 +333,7 @@ fn ensure_brain_schema(conn: &Connection) -> Result<()> {
     )
     .context("ensure brain schema")?;
     migrate_brain_docs_canonical_path(conn)?;
+    migrate_brain_inbox_snooze(conn)?;
     migrate_chunk_embeddings_pk(conn)?;
     migrate_whole_doc_embeddings(conn)?;
     migrate_fts_tokenizer(conn)
@@ -349,6 +350,25 @@ fn migrate_brain_docs_canonical_path(conn: &Connection) -> Result<()> {
     if exists == 0 {
         conn.execute("ALTER TABLE brain_docs ADD COLUMN canonical_path TEXT", [])
             .context("add brain_docs.canonical_path")?;
+    }
+    Ok(())
+}
+
+/// A snoozed inbox item stays open but out of sight until `snoozed_until` (unix seconds).
+fn migrate_brain_inbox_snooze(conn: &Connection) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('brain_inbox') WHERE name = 'snoozed_until'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if exists == 0 {
+        conn.execute(
+            "ALTER TABLE brain_inbox ADD COLUMN snoozed_until INTEGER",
+            [],
+        )
+        .context("add brain_inbox.snoozed_until")?;
     }
     Ok(())
 }

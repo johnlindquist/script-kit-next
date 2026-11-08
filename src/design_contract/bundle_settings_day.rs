@@ -365,7 +365,7 @@ fn append_settings_and_day_design_tokens(
         (
             "dayPage.header.inputSlot",
             "none",
-            "DayPageView::render — MainViewHeaderChrome::context_only",
+            "DayPageView::render — body-owned editor and fixed tab band",
         ),
         (
             "dayPage.header.dividerVisible",

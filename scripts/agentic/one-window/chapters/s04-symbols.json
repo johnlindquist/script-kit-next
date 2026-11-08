@@ -72,16 +72,19 @@
   {
     "name": "sym-subject-owner-details",
     "type": "@clipboard |creative .concise due:friday",
+    "chipsFromType": ["@clipboard"],
     "waitMs": 600
   },
   {
     "name": "sym-selection-dev",
     "type": "summarize @selection for >:dev",
+    "chipsFromType": ["@selection"],
     "waitMs": 600
   },
   {
     "name": "sym-rewrite",
     "type": "/rewrite @selection .professional",
+    "chipsFromType": ["@selection"],
     "waitMs": 600
   },
   {

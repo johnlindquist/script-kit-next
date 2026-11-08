@@ -269,9 +269,9 @@ impl ScriptListApp {
         );
         let footer = self.main_window_footer_slot(gpui_footer);
 
-        let header = crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+        let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
             menu_def,
-            self.render_main_view_slot_line(menu_def),
+            self.render_view_band(cx),
             header,
         );
         crate::components::main_view_chrome::render_main_view_chrome_footer_flush(
@@ -290,7 +290,7 @@ impl ScriptListApp {
                     height: menu_def.shell.divider_height,
                     visible: false,
                 },
-                main: content.into_any_element(),
+                main: crate::components::main_view_chrome::tab_panel_control_container(None).child(content).into_any_element(),
                 footer,
                 overlays: Vec::new(),
             },

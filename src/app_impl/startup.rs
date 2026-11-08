@@ -404,6 +404,8 @@ impl ScriptListApp {
             cached_clipboard_entries: Vec::new(),
             paste_sequential_state: None,
             focused_clipboard_entry_id: None,
+            clipboard_label_edit: None,
+            script_template_pending: Vec::new(),
             cached_windows: initial_cached_windows,
             cached_browser_tabs: Vec::new(),
             cached_browser_history: Vec::new(),
@@ -425,6 +427,7 @@ impl ScriptListApp {
             current_app_commands_session: None,
             selected_index: 0,
             main_menu_pointer_press: None,
+            main_menu_pointer_aim: None,
             filter_text: String::new(),
             inline_calculator: None,
             gpui_input_state,
@@ -673,6 +676,10 @@ impl ScriptListApp {
             last_scrolled_clipboard: None,
             last_scrolled_window: None,
             bun_missing: !bun_available,
+            permission_setup_every: false,
+            permission_setup_declined: crate::permissions_wizard::load_declined(),
+            permission_setup_refreshing: false,
+            permission_setup_shown: Vec::new(),
             // Menu bar integration: Now handled by frontmost_app_tracker module
             // which pre-fetches menu items in background when apps activate
             // Shortcut recorder state - starts as None (no recorder showing)
@@ -987,9 +994,17 @@ impl ScriptListApp {
                                 cx.stop_propagation();
                                 return;
                             }
+                            if this.naming_prompt_tab(cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
 
-                            // File search owns Tab locally: plain Tab browses
-                            // into the selected directory and Shift+Tab goes up.
+                            // Empty list inputs (including their staged panel) own context
+                            // cycling before legacy File/Profile handlers consume the event.
+                            // A typed directory path, form/editor and completion return false.
+                            if this.view_tab_key(key, &event.keystroke.modifiers, window, cx) { cx.stop_propagation(); return; }
+
+                            // A typed file-search scope keeps directory traversal.
                             if matches!(this.current_view, AppView::FileSearchView { .. }) {
                                 cx.stop_propagation();
                                 if this.show_actions_popup {
@@ -1071,6 +1086,13 @@ impl ScriptListApp {
                                 return;
                             }
 
+                            // ChatPrompt: plain Tab moves keyboard focus from the
+                            // composer onto the conversation (the draft stays). Mirrored
+                            // in simulate_key_dispatch.rs — keep in lockstep.
+                            if !has_shift && this.chat_tab_to_transcript(window, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
                             // ChatPrompt keeps Shift+Tab for local setup
                             // navigation and leaves plain Tab local.
                             if matches!(this.current_view, AppView::ChatPrompt { .. })
@@ -1292,6 +1314,12 @@ impl ScriptListApp {
                 if is_plain_enter {
                     if let Some(app) = app_entity.upgrade() {
                         app.update(cx, |this, cx| {
+                            // Consume this physical key before the focused input can queue a
+                            // PressEnter against the destination view instead of Settings.
+                            if !this.show_actions_popup && this.submit_focused_settings_row(SettingsActivationSource::Enter, window, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
                             if let AppView::ScriptIssuesView { report } = &this.current_view {
                                 let report = report.clone();
                                 this.fix_script_issues_in_agent(&report, cx);
@@ -1380,6 +1408,15 @@ impl ScriptListApp {
                 let no_direction_modifiers = !event.keystroke.modifiers.platform
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.control;
+
+                // A focused empty field must not eat the unmodified grid edge keys.
+                if matches!(key, "home" | "end") && no_direction_modifiers && !event.keystroke.modifiers.shift {
+                    if let Some(app) = app_entity.upgrade() {
+                        app.update(cx, |this, cx| {
+                            if this.move_emoji_to_edge(key == "end", cx) { cx.stop_propagation(); }
+                        });
+                    }
+                }
 
                 // Emoji picker uses Left/Right to navigate the grid and must consume
                 // those keys before the search input moves its text cursor.

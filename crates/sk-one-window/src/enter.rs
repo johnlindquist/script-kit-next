@@ -16,6 +16,23 @@ pub struct EnterTarget {
     /// Stable identity of the target; a new id is a new target.
     pub id: String,
     pub label: String,
+    /// A stale place has a caption, not a promise to run a later binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<EnterBlock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnterBlock {
+    StaleReading,
+}
+
+impl EnterBlock {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::StaleReading => "stale_reading",
+        }
+    }
 }
 
 impl EnterTarget {
@@ -23,7 +40,21 @@ impl EnterTarget {
         Self {
             id: id.into(),
             label: label.into(),
+            blocked: None,
         }
+    }
+
+    pub fn stale_reading(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            blocked: Some(EnterBlock::StaleReading),
+            ..Self::new(id, label)
+        }
+    }
+
+    pub fn block_reason(&self) -> Option<&'static str> {
+        self.blocked.map(|block| match block {
+            EnterBlock::StaleReading => "Waiting for a reading of these words",
+        })
     }
 }
 

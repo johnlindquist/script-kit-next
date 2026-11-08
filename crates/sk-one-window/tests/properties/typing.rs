@@ -185,7 +185,7 @@ proptest! {
                 names.push(Row::new(key.clone(), name).with_score(70));
                 names.sort_by_key(|n| std::cmp::Reverse(n.score));
             }
-            t.feed(Event::Names(names));
+            t.feed(Event::names(text, names));
             t.look();
             if let Some((current, at, rows)) = key.jev.as_ref().filter(|_| i + 1 < prefixes.len()) {
                 t.until(t.last_key + at);

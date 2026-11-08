@@ -24,7 +24,6 @@
 //! - **Theme integration**: Use `from_theme()` or `from_design()` for colors
 
 pub mod ai_recovery;
-pub mod display_preview;
 pub(crate) mod braille_loading;
 pub(crate) mod builtin_leading_separator;
 pub mod button;
@@ -37,6 +36,7 @@ pub mod conversation_style;
 /// Selection is opt-in on the vendored `TextView`, so building one outside
 /// this module silently produces unselectable text.
 pub(crate) mod conversation_text;
+pub mod display_preview;
 #[cfg(test)]
 mod error_handling_audit_tests;
 pub mod focusable_prompt_wrapper;
@@ -189,4 +189,5 @@ pub use unified_list_item::{
     Density, ItemState, LeadingContent, ListItemLayout, SectionHeader, TextContent,
     TrailingContent, UnifiedListItem, UnifiedListItemColors, SECTION_HEADER_HEIGHT,
 };
+pub(crate) mod document_sheet;
 pub mod document_status;

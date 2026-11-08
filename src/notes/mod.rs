@@ -34,14 +34,15 @@ pub(crate) mod menu_syntax_capture;
 pub(crate) mod merge;
 pub(crate) mod metadata;
 mod model;
+pub(crate) mod notebook;
 mod open;
 pub(crate) mod search_model;
 mod storage;
 pub(crate) mod style;
-// Used by the library's day page editor; the binary's copy of this module doesn't call it.
-#[allow(unused_imports)]
-pub(crate) use storage::save_note_from_editor;
 pub(crate) use storage::{cold_content_for_new_note, verify_saved_note_content};
+// The library’s day page editor uses these; the binary compiles its own copy of this module.
+#[allow(unused_imports)]
+pub(crate) use storage::{move_note_to_trash, save_note_from_editor, undo_note_trash};
 
 // Re-export notes action catalog for CommandBar action builders
 #[allow(unused_imports)]

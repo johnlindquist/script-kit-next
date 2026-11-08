@@ -17,8 +17,27 @@ pub(crate) struct MainMenuRowProjection {
     pub(crate) stable_key: String,
     pub(crate) semantic_id: String,
     pub(crate) content_fingerprint: String,
+    pub(crate) source_timing: crate::protocol::MainListSourceTiming,
     pub(crate) eligibility: crate::list_item::RowEligibility,
+    /// Keeps its reading position but never owns a click, pick or execution.
+    pub(crate) stale: bool,
 }
+// No wildcard: adding a row source requires declaring whether it can
+// publish after an input frame. A cached late-capable source can also supply
+// an immediate first batch. Async workers separately declare cache/visible policy.
+fn source_timing(result: &scripts::SearchResult) -> crate::protocol::MainListSourceTiming {
+    use crate::protocol::MainListSourceTiming::*;
+    use scripts::SearchResult::*;
+    match result {
+        BuiltIn(_) | Fallback(_) => InputTurn,
+        Intent(_) => ReservedReading,
+        Script(_) | Scriptlet(_) | Flow(_) | Skill(_) | App(_) | Window(_) | File(_) | Note(_)
+        | BrainHit(_) | BrainInboxItem(_) | Todo(_) | AgentChatHistory(_) | AiVault(_)
+        | ClipboardHistory(_) | DictationHistory(_) | BrowserTab(_) | BrowserHistory(_)
+        | Agent(_) | ScriptIssue(_) | SpineProjection(_) | OneWindow(_) => CachedOrLate,
+    }
+}
+
 pub(crate) fn project_main_menu_rows(
     grouped: &mut Vec<GroupedListItem>,
     results: &mut Vec<scripts::SearchResult>,
@@ -48,6 +67,9 @@ pub(crate) fn project_main_menu_rows(
         identities.insert(key.clone(), (index, fingerprint.clone()));
         remap.push(index);
         let eligibility = match result {
+            scripts::SearchResult::Intent(reading) if reading.stale => {
+                RowEligibility::disabled_explanation()
+            }
             scripts::SearchResult::SpineProjection(row) if !row.is_selectable => {
                 RowEligibility::inert()
             }
@@ -139,6 +161,11 @@ pub(crate) fn project_main_menu_rows(
             stable_key: key,
             semantic_id,
             content_fingerprint: fingerprint,
+            source_timing: match subject {
+                MainMenuRowSubject::SearchResult { flat_index } => source_timing(&unique[flat_index]),
+                MainMenuRowSubject::Calculator => crate::protocol::MainListSourceTiming::InputTurn,
+            },
+            stale: matches!(subject, MainMenuRowSubject::SearchResult {flat_index} if matches!(&unique[flat_index], scripts::SearchResult::Intent(r) if r.stale)),
             eligibility,
         });
     }
@@ -166,6 +193,23 @@ pub(crate) fn preserve_displayed_main_menu_rows(
     let mut retained = vec![false; rows.len()];
     let mut order = Vec::with_capacity(rows.len());
     let mut stable_items = Vec::with_capacity(items.len() + previous_items.len());
+    let live_labels: std::collections::HashSet<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            GroupedListItem::SectionHeader(label, _) => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut fresh_section = None;
+    let sections: Vec<_> = items
+        .iter()
+        .map(|item| {
+            if matches!(item, GroupedListItem::SectionHeader(..)) {
+                fresh_section = Some(item);
+            }
+            fresh_section
+        })
+        .collect();
     let mut header_start = None;
     let mut header_end = 0;
     for (index, item) in previous_items.iter().enumerate() {
@@ -189,7 +233,19 @@ pub(crate) fn preserve_displayed_main_menu_rows(
                     continue;
                 };
                 if let Some(start) = header_start.take() {
-                    stable_items.extend_from_slice(&previous_items[start..header_end]);
+                    for old in &previous_items[start..header_end] {
+                        // Keep the reserved height, not a completed source's
+                        // obsolete heading (e.g. Searching files…).
+                        let replacement = match old {
+                            GroupedListItem::SectionHeader(label, _)
+                                if !live_labels.contains(label.as_str()) =>
+                            {
+                                sections[rows[new_index].grouped_index]
+                            }
+                            _ => None,
+                        };
+                        stable_items.push(replacement.unwrap_or(old).clone());
+                    }
                 }
                 stable_items.push(items[rows[new_index].grouped_index].clone());
                 retained[new_index] = true;

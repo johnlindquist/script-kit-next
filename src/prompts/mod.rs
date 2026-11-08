@@ -44,6 +44,7 @@ mod webcam_stub;
 // Base infrastructure for prompts - will be used as prompts adopt PromptBase
 #[allow(unused_imports)]
 pub use base::{DesignContext, PromptBase, ResolvedColors};
+pub use chat::{chat_message_turns, chat_schedule_choices};
 pub use chat::{
     ChatClaudeCodeCallback, ChatConfigureCallback, ChatMainInputKey, ChatPrompt,
     ChatPromptDismissBinding, ChatPromptDismissCallback, ChatPromptDismissRoute,
@@ -80,7 +81,7 @@ pub(crate) use select::select_submission_is_allowed;
 #[allow(unused_imports)]
 pub use select::SelectPrompt;
 #[allow(unused_imports)]
-pub use template::TemplatePrompt;
+pub use template::{TemplateDefaultsOrigin, TemplatePrompt};
 
 // Re-export common types used by prompts
 use std::sync::Arc;

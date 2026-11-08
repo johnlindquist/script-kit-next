@@ -7,11 +7,11 @@ impl ScriptListApp {
         let query = String::new();
         self.open_builtin_filterable_view_with_filter(
             AppView::NotesBrowseView {
-                search: crate::notes::search_model::NoteSearchHostState::load(
+                search: Box::new(crate::notes::search_model::NoteSearchHostState::load(
                     query.clone(),
                     crate::notes::search_model::NoteSearchDestination::OpenNote,
                     &crate::notes::notes_brain_days_dir(),
-                ),
+                )),
             },
             &query,
             "Search notes...",
@@ -24,6 +24,7 @@ impl ScriptListApp {
     pub(crate) fn notes_browse_visible_rows(
         search: &crate::notes::search_model::NoteSearchHostState,
     ) -> Vec<crate::notes::search_model::NoteSearchRow> {
+        if search.sheet.is_some()||search.topic.is_some(){return Vec::new();}
         search.state.rows().to_vec()
     }
 
@@ -36,7 +37,7 @@ impl ScriptListApp {
     fn notes_browse_dataset_and_visible_counts(
         search: &crate::notes::search_model::NoteSearchHostState,
     ) -> (usize, usize) {
-        let visible_count = search.state.rows().len();
+        let visible_count = if search.sheet.is_some()||search.topic.is_some(){0}else{search.state.rows().len()};
         let dataset_count = search
             .state
             .snapshot()
@@ -48,6 +49,7 @@ impl ScriptListApp {
     pub(crate) fn notes_browse_visible_row_labels(
         search: &crate::notes::search_model::NoteSearchHostState,
     ) -> Vec<String> {
+        if search.sheet.is_some()||search.topic.is_some(){return Vec::new();}
         search
             .state
             .rows()
@@ -144,7 +146,10 @@ impl ScriptListApp {
         search: crate::notes::search_model::NoteSearchHostState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let filter = search.query.clone();
+        let filter = search.active_input().to_owned();
+        let topic=search.topic.clone();
+        let show_preview=search.preview_visible;
+        let sheet=search.sheet.clone();
         let selected_index = search.selected_index();
         use gpui_component::scroll::ScrollableElement as _;
 
@@ -158,7 +163,7 @@ impl ScriptListApp {
 
         let chrome = theme::AppChromeColors::from_theme(&self.theme);
 
-        let filtered_notes = search.state.rows().to_vec();
+        let filtered_notes = Self::notes_browse_visible_rows(&search);
         let filtered_len = filtered_notes.len();
         let row_keys: Vec<String> = filtered_notes
             .iter()
@@ -181,7 +186,7 @@ impl ScriptListApp {
             .snapshot()
             .map(|snapshot| snapshot.total_count)
             .unwrap_or(filtered_len);
-        let preview_note = filtered_notes.get(selected_index).cloned();
+        let preview_note = if show_preview { filtered_notes.get(selected_index).cloned() } else { None };
         let destination = search.destination;
         let in_portal =
             destination == crate::notes::search_model::NoteSearchDestination::AttachNote;
@@ -199,6 +204,9 @@ impl ScriptListApp {
 
                 let key = event.keystroke.key.as_str();
                 let has_cmd = event.keystroke.modifiers.platform;
+                if !has_cmd && this.handle_notebook_topic_key(&key.to_lowercase(),window,cx){cx.stop_propagation();return;}
+                if !in_portal && has_cmd && key.eq_ignore_ascii_case("k"){this.dispatch_actions_toggle_for_current_view(window,cx,"notebook_keys");cx.stop_propagation();return;}
+                if let AppView::NotesBrowseView{search}=&this.current_view {if search.sheet.is_some(){match key {"left"|"right" if !has_cmd=>{let id=format!("{}{}",Self::notebook_prefix(search),if key=="right"{"next"}else{"previous"});this.run_notebook_action(&id,window,cx);cx.stop_propagation();return;},"enter"|"return"=>{cx.stop_propagation();return;},_=>{}}}}
 
                 if crate::ui_foundation::is_key_escape(key) && !this.show_actions_popup {
                     if this.is_in_attachment_portal() {
@@ -309,11 +317,11 @@ impl ScriptListApp {
                         let is_selected = display_ix == selected;
                         let note_id = note.stable_id();
                         let title = note.title.clone();
-                        let description = note.search_description();
+                        let description = show_preview.then(||note.search_description());
                         let semantic_id = note.semantic_id();
 
                         let item = ListItem::new(title, list_colors)
-                            .description_opt(Some(description))
+                            .description_opt(description)
                             .selected(is_selected)
                             .hovered(hovered == Some(display_ix))
                             .semantic_id(semantic_id);
@@ -489,7 +497,7 @@ impl ScriptListApp {
             )
             .child(div().relative().flex_1().min_h(px(0.)).child(list_element));
 
-        let hints: Vec<SharedString> = vec![
+        let mut hints: Vec<SharedString> = vec![
             format!("↵ {}", destination.primary_verb()).into(),
             if in_portal {
                 "Esc Cancel".into()
@@ -497,13 +505,14 @@ impl ScriptListApp {
                 "Esc Back".into()
             },
         ];
+        if topic.is_some(){hints=vec!["↵ Save topic".into(),"Esc Cancel".into()];}else if sheet.is_some() {hints=vec!["⌘K Actions".into(),"Esc Back".into()];}else if !in_portal{hints.insert(1,"⌘K Actions".into());}
         crate::components::emit_prompt_hint_audit("notes_browse", &hints);
 
         let gpui_footer = crate::components::render_simple_hint_strip(hints, None);
         let footer = self.main_window_footer_slot(gpui_footer);
         let menu_def = self.current_main_menu_theme.def();
         let shell = menu_def.shell;
-        let count_label = if filtered_len == total_notes {
+        let count_label = if topic.is_some(){"Topic".to_owned()}else if let Some(sheet)=&sheet { format!("{} {}",sheet.entries,if sheet.entries==1{"entry"}else{"entries"}) } else if filtered_len == total_notes {
             format!(
                 "{} note{}",
                 total_notes,
@@ -512,8 +521,7 @@ impl ScriptListApp {
         } else {
             format!("{} of {} notes", filtered_len, total_notes)
         };
-        let main =
-            self.render_builtin_split_main_content(list_pane.into_any_element(), preview_panel);
+        let main=if let Some(topic)=&topic {crate::components::render_info_state(crate::components::InfoStateSpec::new("notebook-topic-form").density(crate::components::InfoStateDensity::Compact).eyebrow("Notebook topic").title(format!("Add a topic to {}",topic.title)).body("Type a topic in the main input. Return saves it without renaming the note; Esc cancels."),&self.theme,cx)}else if let Some(sheet)=&sheet {self.render_notebook_sheet_body(sheet,cx)} else if show_preview {self.render_builtin_split_main_content(list_pane.into_any_element(),preview_panel)}else{list_pane.into_any_element()};
 
         crate::components::main_view_chrome::render_main_view_chrome_footer_flush(
             crate::components::main_view_chrome::render_main_view_shell()

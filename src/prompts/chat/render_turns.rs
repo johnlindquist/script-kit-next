@@ -265,6 +265,8 @@ impl ChatPrompt {
                 }),
             );
 
+        // Tab from the composer puts keyboard focus on a turn: ringed in the accent color.
+        let keyboard_focus = self.composer.transcript_focus == Some(turn_index);
         // The full-width container with copy button
         div()
             .w_full()
@@ -272,6 +274,12 @@ impl ChatPrompt {
             .py(px(CHAT_LAYOUT_CARD_PADDING_Y))
             .bg(container_bg)
             .rounded(px(8.0))
+            .border_2()
+            .border_color(if keyboard_focus {
+                rgb(theme_colors.accent.selected)
+            } else {
+                rgba(0)
+            })
             .flex()
             .flex_row()
             .items_start()

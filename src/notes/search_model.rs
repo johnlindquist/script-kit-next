@@ -151,6 +151,11 @@ pub(crate) enum NoteSearchDestination {
 }
 
 impl NoteSearchDestination {
+    /// Both standalone entry routes open named notes in the in-place editor. Pickers retain their own actions.
+    pub(crate) const fn offers_notebook_tools(self) -> bool {
+        matches!(self, Self::OpenNote | Self::OpenInNotes)
+    }
+
     pub(crate) const fn primary_verb(self) -> &'static str {
         match self {
             Self::OpenInNotes => "Open in Notes",
@@ -262,6 +267,10 @@ pub(crate) struct NoteSearchHostState {
     pub(crate) scroll_anchor: Option<NoteSearchDocumentId>,
     pub(crate) generation: u64,
     pub(crate) destination: NoteSearchDestination,
+    pub(crate) preview_visible: bool,
+    pub(crate) sheet: Option<super::notebook::NotebookSheet>,
+    pub(crate) pending_sheet: Option<uuid::Uuid>,
+    pub(crate) topic: Option<super::notebook::TopicDraft>,
     pub(crate) state: NoteSearchState,
 }
 
@@ -281,12 +290,32 @@ impl NoteSearchHostState {
             scroll_anchor: selected_id,
             generation,
             destination,
+            preview_visible: true,
+            sheet: None,
+            pending_sheet: None,
+            topic: None,
             state,
         }
     }
 
+    pub(crate) fn active_input(&self) -> &str {
+        self.topic
+            .as_ref()
+            .map(|t| t.words.as_str())
+            .unwrap_or(&self.query)
+    }
+
     pub(crate) fn refresh(&mut self, query: impl Into<String>, days_dir: &Path) {
         let query = query.into();
+        if let Some(draft) = &mut self.topic {
+            if draft.words != query {
+                draft.words = query;
+                self.generation = self.generation.saturating_add(1);
+            }
+            return;
+        }
+        self.pending_sheet = None;
+        self.sheet = None; // Typing a new search leaves the preview; it never exports or prints.
         let prior_snapshot = self.state.snapshot().cloned();
         self.generation = self.generation.wrapping_add(1);
         self.query = query;
@@ -314,13 +343,22 @@ impl NoteSearchHostState {
     }
 
     pub(crate) fn select_index(&mut self, index: usize) {
+        if self.sheet.is_some() || self.topic.is_some() {
+            return;
+        }
         if let Some(row) = self.state.rows().get(index) {
+            if self.selected_id != Some(row.id) {
+                self.pending_sheet = None;
+            }
             self.selected_id = Some(row.id);
             self.scroll_anchor = Some(row.id);
         }
     }
 
     pub(crate) fn selected_row(&self) -> Option<&NoteSearchRow> {
+        if self.sheet.is_some() || self.topic.is_some() {
+            return None;
+        }
         let selected = self.selected_id?;
         self.state.rows().iter().find(|row| row.id == selected)
     }
@@ -345,19 +383,19 @@ pub(crate) fn load_note_search_document(
 ) -> Result<NoteSearchDocument, AppFailureRecord> {
     match id {
         NoteSearchDocumentId::Note(note_id) => match super::get_note(note_id) {
-            Ok(Some(note)) => Ok(NoteSearchDocument {
+            Ok(Some(note)) if note.deleted_at.is_none() => Ok(NoteSearchDocument {
                 id,
                 title: note_search_title(&note),
                 content: note.content,
                 updated_at: note.updated_at,
                 pinned: note.is_pinned,
             }),
-            Ok(None) => Err(search_failure("selected note no longer exists")),
+            Ok(_) => Err(search_failure("selected note no longer exists")),
             Err(error) => Err(search_failure(&error.to_string())),
         },
         NoteSearchDocumentId::Day(date) => {
             let path = days_dir.join(format!("{date}.md"));
-            let content = std::fs::read_to_string(&path)
+            let content = crate::atomic_file::read_private_file(&path)
                 .map_err(|error| search_failure(&error.to_string()))?;
             let updated_at = std::fs::metadata(&path)
                 .and_then(|metadata| metadata.modified())
@@ -774,6 +812,10 @@ mod tests {
             scroll_anchor: Some(second),
             generation: 1,
             destination: NoteSearchDestination::OpenNote,
+            preview_visible: true,
+            sheet: None,
+            pending_sheet: None,
+            topic: None,
             state: NoteSearchState::Ready {
                 generation: 1,
                 snapshot: NoteSearchSnapshot {

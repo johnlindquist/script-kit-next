@@ -11,6 +11,8 @@ mod bootstrap;
 mod catalog;
 #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
 mod conversation_fixtures;
+#[cfg(feature = "owned-ui-evaluation")]
+mod everyday;
 #[cfg(all(any(test, feature = "owned-ui-evaluation"), target_os = "macos"))]
 pub(crate) mod fixture_ids;
 #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
@@ -25,6 +27,8 @@ mod runtime_actions;
 mod runtime_deferred;
 #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
 mod runtime_frames;
+#[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
+mod runtime_paced_input;
 #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
 mod runtime_query;
 #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]

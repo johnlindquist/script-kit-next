@@ -1,6 +1,9 @@
 //! User favorites: persistent pinned-script list with ordering and sync.
 
+// Consumed by the binary's `render_builtins` include chain, not the library.
+#[allow(dead_code)]
 mod resolve;
+#[allow(unused_imports)]
 pub(crate) use resolve::{resolve_favorite, FavoriteRow, FavoriteTarget};
 
 use anyhow::{Context, Result};
@@ -113,10 +116,7 @@ fn restore_favorites_in_path(
 /// Restore a kept change only while its resulting list is still current.
 /// An older Undo must not overwrite a subsequent edit to membership or order.
 #[allow(dead_code)] // Used via lib.rs path
-pub fn restore_favorites_if_unchanged(
-    expected: &Favorites,
-    previous: &Favorites,
-) -> Result<bool> {
+pub fn restore_favorites_if_unchanged(expected: &Favorites, previous: &Favorites) -> Result<bool> {
     restore_favorites_in_path(&favorites_file_path(), expected, previous)
 }
 
@@ -282,9 +282,15 @@ mod tests {
     fn old_undo_preserves_a_newer_edit() {
         let temp = tempdir().unwrap();
         let path = test_favorites_path(temp.path());
-        let previous = Favorites { script_ids: vec!["first".into(), "second".into()] };
-        let changed = Favorites { script_ids: vec!["second".into(), "first".into()] };
-        let newer = Favorites { script_ids: vec!["second".into(), "new-source".into()] };
+        let previous = Favorites {
+            script_ids: vec!["first".into(), "second".into()],
+        };
+        let changed = Favorites {
+            script_ids: vec!["second".into(), "first".into()],
+        };
+        let newer = Favorites {
+            script_ids: vec!["second".into(), "new-source".into()],
+        };
         save_favorites_to_path(&path, &newer).unwrap();
         assert!(!restore_favorites_in_path(&path, &changed, &previous).unwrap());
         assert_eq!(load_favorites_from_path(&path).unwrap(), newer);
@@ -296,7 +302,9 @@ mod tests {
         let path = test_favorites_path(temp.path());
         save_favorites_to_path(&path, &Favorites::default()).unwrap();
         fs::write(&path, "unfinished edit").unwrap();
-        assert!(restore_favorites_in_path(&path, &Favorites::default(), &Favorites::default()).is_err());
+        assert!(
+            restore_favorites_in_path(&path, &Favorites::default(), &Favorites::default()).is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "unfinished edit");
     }
 }

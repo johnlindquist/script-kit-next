@@ -153,8 +153,19 @@ impl Answer {
                 format!("answer:list:{}", items.len()),
                 format!("Copy all {}", items.len()),
             ),
+            Some(Shape::Card { title, .. }) if title.contains('\n') => {
+                let n = title.lines().count();
+                EnterTarget::new(format!("answer:lines:{n}"), format!("Copy {n} lines"))
+            }
             Some(Shape::Card { title, .. }) => {
-                EnterTarget::new(format!("answer:card:{title}"), format!("Copy “{title}”"))
+                // The answer itself is already visible above. A long passage must not push the
+                // copy capsule across the other footer controls. Keep its target bound to the value.
+                let label = if title.chars().nth(20).is_some() {
+                    "Copy result".to_owned()
+                } else {
+                    format!("Copy “{title}”")
+                };
+                EnterTarget::new(format!("answer:card:{title}"), label)
             }
             Some(Shape::Nothing) => EnterTarget::new("answer:nothing", "Nothing to copy"),
         }
@@ -167,6 +178,17 @@ mod tests {
 
     fn fact(label: &str) -> Fact {
         Fact::new(label, "", Source::Known("calendar".into()))
+    }
+
+    #[test]
+    fn a_long_card_keeps_its_full_copy_value_but_not_a_paragraph_in_the_footer() {
+        let words = "Charlie Echo Delta Alfa Romeo / Alfa Papa Papa Lima Echo";
+        let mut answer = Answer::asking("Phonetic spelling");
+        answer.arrived(vec![fact(words)]);
+        assert_eq!(answer.copy_text().as_deref(), Some(words));
+        assert_eq!(answer.enter().label, "Copy result");
+        answer.arrived(vec![fact("CAC")]);
+        assert_eq!(answer.enter().label, "Copy “CAC”");
     }
 
     #[test]

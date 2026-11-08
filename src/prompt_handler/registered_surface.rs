@@ -228,6 +228,14 @@ impl ScriptListApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<String> {
+        if let Some(id) = semantic_id.strip_prefix("subject-tab:").filter(|id| id.starts_with("view/")) {
+            anyhow::ensure!(!submit && self.pick_view_tab(id, window, cx), "view_tab_stale_or_unavailable");
+            return Ok(semantic_id.to_owned());
+        }
+        if self.one_window_view_staged().is_some() || semantic_id.starts_with("staged-action:") {
+            self.select_view_stage_action(semantic_id, submit, window, cx)?;
+            return Ok(semantic_id.to_owned());
+        }
         if semantic_id.starts_with("personal-item:") {
             self.pick_personal_view_item(semantic_id, submit, cx)?;
             return Ok(semantic_id.to_string());
@@ -241,7 +249,7 @@ impl ScriptListApp {
         if let AppView::CreateAiPresetView { entity } = &self.current_view {
             let entity = entity.clone();
             let selected = entity.update(cx, |form, cx| {
-                let selected = form.focus_field_by_semantic_id(semantic_id)?;
+                let selected = form.focus_field_by_semantic_id(semantic_id, cx)?;
                 form.focus_field_at(form.focused_index, window, cx);
                 Some(selected)
             }).ok_or_else(|| anyhow::anyhow!("preset_field_not_found"))?;

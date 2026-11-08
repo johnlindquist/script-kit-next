@@ -95,7 +95,11 @@ fn render_about_surface_inner(
         .size_full()
         .flex()
         .flex_col()
-        .bg(rgba(chrome.surface_rgba))
+        // The mounted panel already owns the surface; the independent
+        // storybook preview still supplies its own backdrop.
+        .when(focus.is_none(), |surface| {
+            surface.bg(rgba(chrome.surface_rgba))
+        })
         .capture_key_down(move |event, window, cx| key_down(event, window, cx))
         .child(render_header(chrome, actions.dismiss.clone()))
         .child(

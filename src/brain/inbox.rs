@@ -222,6 +222,7 @@ pub fn open_inbox_items(limit: usize) -> Result<Vec<InboxItem>> {
         let mut stmt = conn.prepare(
             "SELECT id, kind, title, detail, source, source_id, created_at, resolved_at
              FROM brain_inbox WHERE resolved_at IS NULL
+               AND (snoozed_until IS NULL OR snoozed_until <= unixepoch())
              ORDER BY created_at DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt
@@ -292,11 +293,41 @@ pub(crate) fn resolve_inbox_item_at(id: i64, now: i64) -> Result<bool> {
     })
 }
 
+/// Keep an open item out of the inbox until `until` (unix seconds); it comes back on its own.
+/// Returns false when the id is unknown or already resolved.
+pub fn snooze_inbox_item(id: i64, until: i64) -> Result<bool> {
+    store::with_conn(|conn| {
+        let updated = conn
+            .execute(
+                "UPDATE brain_inbox SET snoozed_until = ?1
+                 WHERE id = ?2 AND resolved_at IS NULL",
+                params![until, id],
+            )
+            .context("snooze brain inbox item")?;
+        if updated > 0 {
+            tracing::info!(target: "script_kit::brain", event = "inbox_item_snoozed", id, until);
+        }
+        Ok(updated > 0)
+    })
+}
+
+/// Tomorrow at 9:00 in the local time zone, as unix seconds.
+pub fn tomorrow_morning(now: chrono::DateTime<chrono::Local>) -> i64 {
+    use chrono::TimeZone as _;
+    let day = now.date_naive() + chrono::Days::new(1);
+    let nine = day.and_hms_opt(9, 0, 0).unwrap_or_default();
+    chrono::Local
+        .from_local_datetime(&nine)
+        .earliest()
+        .map_or(now.timestamp() + 86_400, |t| t.timestamp())
+}
+
 /// Count of open items, for badges and the health surface.
 pub fn count_open_inbox() -> Result<i64> {
     store::with_conn(|conn| {
         conn.query_row(
-            "SELECT COUNT(*) FROM brain_inbox WHERE resolved_at IS NULL",
+            "SELECT COUNT(*) FROM brain_inbox WHERE resolved_at IS NULL
+               AND (snoozed_until IS NULL OR snoozed_until <= unixepoch())",
             [],
             |row| row.get(0),
         )

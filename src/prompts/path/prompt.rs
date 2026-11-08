@@ -22,7 +22,7 @@ impl PathPrompt {
 
     pub(crate) fn set_header_context(
         &mut self,
-        context: crate::one_window::slot_line::SlotLineView,
+        context: crate::components::subject_tab_bar::ViewBand,
     ) {
         self.header_context = Some(context);
     }

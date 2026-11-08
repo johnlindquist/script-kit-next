@@ -91,6 +91,33 @@ impl ScriptListApp {
             .with_section("Theme")
             .with_icon(IconName::Close),
             Action::new(
+                "theme_chooser_appearance_auto",
+                "Follow Mac Appearance · Light and Dark Automatically",
+                Some(
+                    "Pair this theme's light and dark colors with macOS, switching when the Mac does, including on its sunset schedule"
+                        .to_string(),
+                ),
+                ActionCategory::ScriptContext,
+            )
+            .with_section("Appearance")
+            .with_icon(IconName::Refresh),
+            Action::new(
+                "theme_chooser_appearance_light",
+                "Always Light",
+                Some("Keep this theme light whatever the Mac uses".to_string()),
+                ActionCategory::ScriptContext,
+            )
+            .with_section("Appearance")
+            .with_icon(IconName::StarFilled),
+            Action::new(
+                "theme_chooser_appearance_dark",
+                "Always Dark",
+                Some("Keep this theme dark whatever the Mac uses".to_string()),
+                ActionCategory::ScriptContext,
+            )
+            .with_section("Appearance")
+            .with_icon(IconName::Star),
+            Action::new(
                 "theme_chooser_remix",
                 "Surprise Me",
                 Some("Remix accent, opacity, and material from the current theme".to_string()),
@@ -407,6 +434,7 @@ impl ScriptListApp {
 
         // Create the dialog entity
         let theme_arc = std::sync::Arc::clone(&self.theme);
+        let sort_mode = self.file_search_sort_mode;
         let dialog = cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             let mut dialog = ActionsDialog::with_file_search_context(
@@ -414,6 +442,7 @@ impl ScriptListApp {
                 std::sync::Arc::new(|_action_id| {}), // Callback handled via main app
                 file_info.as_ref(),
                 dir_info.as_ref(),
+                sort_mode,
                 theme_arc,
             );
 
@@ -562,6 +591,7 @@ impl ScriptListApp {
                 window,
                 cx,
             );
+            self.bind_staged_history_entry(entry.id);
         }
         cx.notify();
     }

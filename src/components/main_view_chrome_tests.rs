@@ -45,13 +45,14 @@ mod tests {
             4.0 + slot + 8.0 + 34.0 + 14.0 + 1.0 + 2.0
         );
         assert_eq!(canonical.header_height, 97.0);
-        assert_eq!(canonical.context_x, -6.0);
-        assert_eq!(canonical.context_y, 4.0);
-        assert_eq!(canonical.context_height, slot);
-        assert_eq!(canonical.input_x, 2.0);
-        assert_eq!(canonical.input_y, 4.0 + slot + 8.0);
+        assert_eq!(canonical.context_x, 0.0);
+        assert_eq!(canonical.context_y, 59.0);
+        assert_eq!(canonical.context_height, sk_one_window::contract::app::CONTEXT_TAB_PX);
+        assert_eq!(canonical.input_x, 0.0);
+        assert_eq!(canonical.input_y, 12.5);
         assert_eq!(canonical.input_height, Some(34.0));
-        assert_eq!(context_only.header_height, 4.0 + slot + 4.0);
+        assert_eq!(context_only.header_height, canonical.header_height);
+        assert_eq!(context_only.context_y, canonical.context_y);
         assert_eq!(context_only.input_height, None);
     }
 
@@ -366,7 +367,7 @@ mod tests {
             let theme = crate::theme::Theme::default();
 
             let chrome = super::MainViewChrome {
-                header: super::MainViewHeaderChrome::canonical(
+                header: super::MainViewHeaderChrome::tabbed(
                     def,
                     gpui::div().into_any_element(),
                     gpui::div().into_any_element(),

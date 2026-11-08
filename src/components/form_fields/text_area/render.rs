@@ -17,7 +17,7 @@ impl Render for FormTextArea {
         let display_text = self.value.clone();
         let placeholder = self.field.placeholder.clone().unwrap_or_default();
         let label = self.field.label.clone().map(SharedString::from);
-        let rows = self.rows;
+        let rows = self.visible_rows();
         let cursor_pos = self.cursor_position;
         let field_name = self.field.name.clone();
         let field_height = metrics.text_area_height_px(rows);

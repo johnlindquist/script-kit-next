@@ -1,0 +1,7 @@
+{
+  "files":{"activeTab":"Files","surface":"FileSearchView"},
+  "file-actions":{"activeTab":"File actions","surface":"FileSearchView"},
+  "files-again":{"activeTab":"Files","surface":"FileSearchView"},
+  "stage-file":{"activeTab":"File actions","surface":"FileSearchView"},
+  "release-file":{"activeTab":"Files","surface":"FileSearchView"}
+}

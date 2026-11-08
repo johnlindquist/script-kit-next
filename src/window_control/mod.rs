@@ -63,7 +63,8 @@ fn snap_lock<'a, T>(
 
 pub use actions::{
     close_window, focus_window, maximize_window, minimize_window, move_to_next_display,
-    move_to_previous_display, move_window, resize_window, tile_window,
+    move_to_previous_display, move_window, move_window_to_adjacent_desktop, resize_window,
+    tile_window,
 };
 #[allow(unused_imports)]
 pub use adjust::{

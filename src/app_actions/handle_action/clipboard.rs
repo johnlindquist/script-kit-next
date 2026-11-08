@@ -393,7 +393,7 @@ impl ScriptListApp {
     /// re-applies the current filter, clamps `selected_index` to the visible
     /// set, scrolls to the new position, and updates `focused_clipboard_entry_id`
     /// to point at a visible entry.
-    fn refresh_clipboard_selection_after_delete(&mut self) {
+    fn refresh_clipboard_selection_after_delete(&mut self, cx: &mut Context<Self>) {
         if let AppView::ClipboardHistoryView {
             filter,
             selected_index,
@@ -422,6 +422,7 @@ impl ScriptListApp {
                 self.focused_clipboard_entry_id = None;
             }
         }
+        self.reconcile_staged_history_entry(cx);
     }
 
     fn spawn_clipboard_paste_simulation(&self) {
@@ -520,6 +521,66 @@ impl ScriptListApp {
                         self.notice_failed(pin_action.failure_message(e), cx);
                     }
                 }
+                DispatchOutcome::success()
+            }
+            "clipboard_toggle_recording" => {
+                let paused = !clipboard_history::recording_paused();
+                match clipboard_history::set_recording_paused(paused) {
+                    Ok(()) => self.one_window_notice(
+                        crate::line_notice::DONE,
+                        if paused {
+                            "Paused recording copies; history is unchanged"
+                        } else {
+                            "Recording copies again"
+                        },
+                        cx,
+                    ),
+                    Err(e) => self.notice_failed(format!("Couldn't change recording: {e}"), cx),
+                }
+                cx.notify();
+                DispatchOutcome::success()
+            }
+            "clipboard_combine_below" => {
+                let Some(entry) = selected_clipboard_entry else {
+                    self.notice_failed("Select a clipping to combine", cx);
+                    return DispatchOutcome::success();
+                };
+                let filter = match &self.current_view {
+                    AppView::ClipboardHistoryView { filter, .. } => filter.clone(),
+                    _ => String::new(),
+                };
+                let rows = self.clipboard_history_visible_rows(&filter);
+                let below = rows
+                    .iter()
+                    .position(|(_, e)| e.id == entry.id)
+                    .and_then(|i| rows.get(i + 1))
+                    .map(|(_, e)| e.id.clone());
+                let Some(below) = below else {
+                    self.notice_failed("Couldn't combine: there is no clipping below it", cx);
+                    return DispatchOutcome::success();
+                };
+                // The older clipping reads first, as it was copied first.
+                match clipboard_history::combine_entries(&[below, entry.id.clone()]) {
+                    Ok(_) => {
+                        self.cached_clipboard_entries =
+                            clipboard_history::get_clipboard_history_meta(CLIPBOARD_CACHE_SIZE, 0)
+                                .unwrap_or_else(|_| {
+                                    clipboard_history::get_cached_entries(CLIPBOARD_CACHE_SIZE)
+                                });
+                        if let AppView::ClipboardHistoryView { selected_index, .. } =
+                            &mut self.current_view
+                        {
+                            *selected_index = 0;
+                        }
+                        self.one_window_notice(
+                            crate::line_notice::DONE,
+                            "Combined into a new clipping; both originals stay",
+                            cx,
+                        );
+                    }
+                    Err(e) => self.notice_failed(format!("Couldn't combine them: {e}"), cx),
+                }
+                cx.notify();
                 DispatchOutcome::success()
             }
             "clipboard_keep_in_today" => {
@@ -1015,7 +1076,7 @@ impl ScriptListApp {
 
                         this.cached_clipboard_entries =
                             clipboard_history::get_cached_entries(CLIPBOARD_CACHE_SIZE);
-                        this.refresh_clipboard_selection_after_delete();
+                        this.refresh_clipboard_selection_after_delete(cx);
                         cx.notify();
 
                         ClipboardBulkDeleteResult { deleted, failed }
@@ -1040,7 +1101,7 @@ impl ScriptListApp {
                             clipboard_history::get_cached_entries(CLIPBOARD_CACHE_SIZE);
 
                         // Update selection respecting active filter
-                        self.refresh_clipboard_selection_after_delete();
+                        self.refresh_clipboard_selection_after_delete(cx);
 
                         self.one_window_notice(
                             crate::line_notice::INFO,
@@ -1091,7 +1152,7 @@ impl ScriptListApp {
                                     clipboard_history::get_cached_entries(CLIPBOARD_CACHE_SIZE);
 
                                 // Reset selection respecting active filter
-                                this.refresh_clipboard_selection_after_delete();
+                                this.refresh_clipboard_selection_after_delete(cx);
 
                                 this.one_window_notice(
                                     crate::line_notice::INFO,
@@ -1184,7 +1245,7 @@ impl ScriptListApp {
                             Ok(deleted) => {
                                 this.cached_clipboard_entries =
                                     clipboard_history::get_cached_entries(CLIPBOARD_CACHE_SIZE);
-                                this.refresh_clipboard_selection_after_delete();
+                                this.refresh_clipboard_selection_after_delete(cx);
                                 let noun = if deleted == 1 { "entry" } else { "entries" };
                                 this.one_window_notice(
                                     crate::line_notice::INFO,
@@ -1324,6 +1385,12 @@ impl ScriptListApp {
                 // Save snippets into the default main plugin's scriptlets directory.
                 let scriptlets_dir = crate::script_creation::scriptlets_dir();
                 let snippets_file = scriptlets_dir.join("clipboard-snippets.md");
+                if let Some(scope) = crate::runtime_policy::owned_evaluation() {
+                    if let Err(error) = scope.require_owned_path(&snippets_file) {
+                        self.notice_failed(save_snippet_action.save_failure_message(error), cx);
+                        return DispatchOutcome::success();
+                    }
+                }
 
                 if !scriptlets_dir.exists() {
                     if let Err(e) = std::fs::create_dir_all(&scriptlets_dir) {
@@ -1340,16 +1407,13 @@ impl ScriptListApp {
                     .unwrap_or(0);
                 let keyword = format!("{}-{}", default_keyword, timestamp);
 
-                // Create snippet entry with proper fence handling
-                let fence = if content.contains("```") {
-                    "~~~~"
-                } else {
-                    "```"
+                let snippet_entry = match crate::scriptlets::snippet_markdown_store::render_clipboard_snippet_section(&keyword, &content) {
+                    Ok(section) => format!("\n{section}"),
+                    Err(err) => {
+                        self.notice_failed(save_snippet_action.save_failure_message(err), cx);
+                        return DispatchOutcome::success();
+                    }
                 };
-                let snippet_entry = format!(
-                    "\n## {}\n\n{}\nname: {}\ntool: paste\nkeyword: {}\n{}\n\n{}paste\n{}\n{}\n",
-                    keyword, fence, keyword, keyword, fence, fence, content, fence
-                );
 
                 // Append to snippets file
                 let result = if snippets_file.exists() {
@@ -1691,5 +1755,65 @@ mod clipboard_save_snippet_action_tests {
                 "{content_type:?} must be rejected"
             );
         }
+    }
+}
+
+impl ScriptListApp {
+    /// The main input takes the highlighted clipping's label; Return saves it, Esc keeps the old.
+    fn begin_clipboard_label(
+        &mut self,
+        entry: Option<clipboard_history::ClipboardEntryMeta>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = entry else {
+            self.notice_failed("Select a clipping to label", cx);
+            return;
+        };
+        let label = clipboard_history::entry_extras(&entry.id).label.unwrap_or_default();
+        self.clipboard_label_edit = Some(entry.id.clone());
+        let end = label.len();
+        self.set_main_input_text_quietly(&label, 0..end, window, cx);
+        self.one_window_notice(
+            crate::line_notice::INFO,
+            "Type a label, then Return; its text stays as copied",
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Return or Esc while labelling. `true` when a label edit was open.
+    pub(crate) fn finish_clipboard_label(
+        &mut self,
+        save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.clipboard_label_edit.take() else {
+            return false;
+        };
+        let typed = self.gpui_input_state.read(cx).value().to_string();
+        let filter = match &self.current_view {
+            AppView::ClipboardHistoryView { filter, .. } => filter.clone(),
+            _ => String::new(),
+        };
+        self.filter_text = filter.clone();
+        let end = filter.len();
+        self.set_main_input_text_quietly(&filter, end..end, window, cx);
+        if save {
+            match clipboard_history::set_entry_label(&id, &typed) {
+                Ok(()) if typed.trim().is_empty() => {
+                    self.one_window_notice(crate::line_notice::DONE, "Removed the label", cx)
+                }
+                Ok(()) => self.one_window_notice(
+                    crate::line_notice::DONE,
+                    format!("Labelled it {}", typed.trim()),
+                    cx,
+                ),
+                Err(e) => self.notice_failed(format!("Couldn't save the label: {e}"), cx),
+            }
+        }
+        cx.notify();
+        true
     }
 }

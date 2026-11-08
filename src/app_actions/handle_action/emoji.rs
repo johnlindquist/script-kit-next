@@ -124,14 +124,16 @@ impl ScriptListApp {
 
     /// Handle `emoji:*` actions. Returns not-handled for other ids.
     fn handle_emoji_action(&mut self, action_id: &str, cx: &mut Context<Self>) -> DispatchOutcome {
-        let Some(action) = crate::actions::EmojiPickerAction::from_action_id(action_id) else {
+        use crate::actions::EmojiPickerAction as Action;
+        let Some(action) = Action::from_action_id(action_id) else {
             return DispatchOutcome::not_handled();
         };
-        let Some(emoji) = self.selected_emoji_action_info() else {
-            self.notice_failed("No emoji selected", cx);
-            return DispatchOutcome::success();
+        // Browsing is an action on the picker, not on a highlighted emoji.
+        let selection = match action {
+            Action::BrowseCategory(_) => None,
+            _ => self.selected_emoji_action_info(),
         };
-        tracing::info!(target: "script_kit::emoji", action = %action_id, emoji = %emoji.value, "emoji action");
+        tracing::info!(target: "script_kit::emoji", action = %action_id, "emoji action");
 
         let copy = |this: &mut Self, text: String, message: String, cx: &mut Context<Self>| {
             match crate::platform::copy_text(&text) {
@@ -146,11 +148,29 @@ impl ScriptListApp {
             }
         };
 
-        match action {
-            crate::actions::EmojiPickerAction::Paste { keep_open } => {
+        match (action, selection) {
+            (Action::BrowseCategory(category), _) => {
+                let AppView::EmojiPickerView { selected_category, selected_index, .. } = &mut self.current_view else {
+                    return DispatchOutcome::not_handled();
+                };
+                *selected_category = category;
+                *selected_index = 0;
+                let message = match category {
+                    Some(c) => format!("Browsing {}", c.display_name()),
+                    None => "Browsing all categories".to_string(),
+                };
+                self.one_window_notice(crate::line_notice::INFO, message, cx);
+                cx.notify();
+                DispatchOutcome::success()
+            }
+            (_, None) => {
+                self.notice_failed("No emoji selected", cx);
+                DispatchOutcome::success()
+            }
+            (Action::Paste { keep_open }, Some(emoji)) => {
                 self.paste_emoji_from_picker(&emoji.value, &emoji.base, &emoji.name, keep_open, cx)
             }
-            crate::actions::EmojiPickerAction::Copy => {
+            (Action::Copy, Some(emoji)) => {
                 if let Err(error) = crate::emoji_usage::record_emoji_use(&emoji.base) {
                     tracing::debug!(emoji = %emoji.base, %error, "failed to record emoji usage");
                 }
@@ -161,17 +181,17 @@ impl ScriptListApp {
                     cx,
                 )
             }
-            crate::actions::EmojiPickerAction::CopyName => copy(
+            (Action::CopyName, Some(emoji)) => copy(
                 self,
                 emoji.name.clone(),
                 format!("Copied \u{201c}{}\u{201d}", emoji.name),
                 cx,
             ),
-            crate::actions::EmojiPickerAction::CopyUnicode => {
+            (Action::CopyUnicode, Some(emoji)) => {
                 let text = crate::actions::emoji_unicode_text(&emoji.value);
                 copy(self, text.clone(), format!("Copied {text}"), cx)
             }
-            crate::actions::EmojiPickerAction::CopySection => {
+            (Action::CopySection, Some(emoji)) => {
                 let Some(category) = emoji.category else {
                     self.notice_failed("This emoji has no category", cx);
                     return DispatchOutcome::success();
@@ -192,7 +212,7 @@ impl ScriptListApp {
                     cx,
                 )
             }
-            crate::actions::EmojiPickerAction::Pin(edit) => {
+            (Action::Pin(edit), Some(emoji)) => {
                 let mut pins = std::mem::take(&mut self.emoji_head.pinned);
                 // Pins are stored without a skin tone.
                 pins.retain(|pin| {
@@ -219,7 +239,7 @@ impl ScriptListApp {
                 }
                 DispatchOutcome::success()
             }
-            crate::actions::EmojiPickerAction::Forget => {
+            (Action::Forget, Some(emoji)) => {
                 match crate::emoji_usage::forget_emoji_use(&emoji.base) {
                     Ok(_) => {
                         self.emoji_head
@@ -239,7 +259,7 @@ impl ScriptListApp {
                 }
                 DispatchOutcome::success()
             }
-            crate::actions::EmojiPickerAction::Tone(tone) => {
+            (Action::Tone(tone), Some(_)) => {
                 self.emoji_skin_tone = tone;
                 if let Err(error) = crate::emoji_pins::save_skin_tone(tone) {
                     self.notice_failed(format!("Couldn't save the skin tone: {error}"), cx);

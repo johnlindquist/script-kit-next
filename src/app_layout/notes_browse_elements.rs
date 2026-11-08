@@ -22,8 +22,76 @@ pub(crate) fn notes_browse_elements(
     input_focused: bool,
     limit: usize,
 ) -> (Vec<protocol::ElementInfo>, usize) {
+    if let Some(topic) = &search.topic {
+        let mut input =
+            protocol::ElementInfo::input("notebook-topic", Some(&topic.words), input_focused)
+                .redact_value(protocol::ElementContentKind::UserContent);
+        input.role = Some("notebookTopic".into());
+        let mut target = protocol::ElementInfo::panel("notebook-topic-subject");
+        target.text = Some(topic.title.clone());
+        let mut items = vec![
+            input,
+            target.redact_text(protocol::ElementContentKind::UserContent),
+        ];
+        let count = items.len();
+        items.truncate(limit);
+        return (items, count);
+    }
+    if let Some(sheet) = &search.sheet {
+        let mut header = protocol::ElementInfo::panel("notebook-sheet");
+        header.text = Some(sheet.heading().into());
+        header.value = Some(sheet.range_label());
+        header.status_kind = Some(
+            match sheet.kind {
+                crate::notes::notebook::SheetKind::Print => "print",
+                crate::notes::notebook::SheetKind::Export => "export",
+                crate::notes::notebook::SheetKind::Compare => "compare",
+            }
+            .into(),
+        );
+        let mut page = protocol::ElementInfo::panel("notebook-page");
+        page.text = Some(sheet.page().title.clone());
+        page.value = Some(sheet.page().body.clone());
+        let page = page.redact_content(protocol::ElementContentKind::UserContent);
+        let mut count = protocol::ElementInfo::panel("notebook-entry-count");
+        count.value = Some(sheet.entries.to_string());
+        let mut items = vec![
+            protocol::ElementInfo::input("notes-browse-filter", Some(&search.query), input_focused)
+                .redact_value(protocol::ElementContentKind::UserContent),
+            header,
+            count,
+            page,
+        ];
+        for (id, label, enabled) in [
+            ("notebook-previous", "Previous page", sheet.index > 0),
+            (
+                "notebook-next",
+                "Next page",
+                sheet.index + 1 < sheet.pages.len(),
+            ),
+            ("notebook-back", "Back to notebook", true),
+        ] {
+            let mut b = protocol::ElementInfo::button(items.len(), label);
+            b.semantic_id = id.into();
+            b.selectable = Some(enabled);
+            b.action_disabled = (!enabled).then(|| "page_boundary".into());
+            items.push(b);
+        }
+        if let Some(c) = &sheet.comparison {
+            let mut current = protocol::ElementInfo::panel("notebook-current-version");
+            current.text = Some(c.title.clone());
+            current.value = Some(c.body.clone());
+            items.push(current.redact_content(protocol::ElementContentKind::UserContent));
+        }
+        let total = items.len();
+        items.truncate(limit);
+        return (items, total);
+    }
     let rows = search.state.rows();
-    let total_count = rows.len().saturating_mul(2) + 4;
+    let total_count = rows
+        .len()
+        .saturating_mul(if search.preview_visible { 2 } else { 1 })
+        + 4;
     let mut elements = Vec::with_capacity(limit.min(total_count));
 
     push_limited(
@@ -35,11 +103,18 @@ pub(crate) fn notes_browse_elements(
             input_focused,
         ),
     );
-    push_limited(
-        &mut elements,
-        limit,
-        protocol::ElementInfo::list("notes", rows.len()),
-    );
+    push_limited(&mut elements, limit, {
+        let mut list = protocol::ElementInfo::list("notes", rows.len());
+        list.kind = Some(
+            if search.preview_visible {
+                "splitPreview"
+            } else {
+                "titlesOnly"
+            }
+            .into(),
+        );
+        list
+    });
     push_limited(
         &mut elements,
         limit,
@@ -119,6 +194,9 @@ pub(crate) fn notes_browse_elements(
             }
             .redact_text(protocol::ElementContentKind::UserContent),
         );
+        if !search.preview_visible {
+            continue;
+        }
         push_limited(
             &mut elements,
             limit,
@@ -177,6 +255,10 @@ mod tests {
             scroll_anchor: selected_id,
             generation: 3,
             destination: NoteSearchDestination::OpenNote,
+            preview_visible: true,
+            sheet: None,
+            pending_sheet: None,
+            topic: None,
             state: NoteSearchState::Ready {
                 generation: 3,
                 snapshot: NoteSearchSnapshot {

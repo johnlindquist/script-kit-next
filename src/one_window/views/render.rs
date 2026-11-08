@@ -45,6 +45,20 @@ fn field_icon(name: SlotName) -> &'static str {
 
 fn view_rows(view: &HostedView) -> Vec<ViewRow> {
     match view {
+        HostedView::Display(d) => vec![ViewRow {
+            id: "local-display:preview".into(),
+            title: d.shown(),
+            description: d
+                .palette()
+                .map(|p| p.map(|v| format!("#{v:06X}")).join(" · ")),
+            icon: match d.kind {
+                sk_one_window::display::Kind::Cue => "type",
+                sk_one_window::display::Kind::Qr => "grid",
+                _ => "palette",
+            },
+            selected: false,
+            word: None,
+        }],
         HostedView::Form(form) => form
             .fields
             .iter()
@@ -97,6 +111,44 @@ fn view_rows(view: &HostedView) -> Vec<ViewRow> {
                     word: None,
                 })
                 .collect(),
+            Some(Shape::Card { title, facts }) if title.contains('\n') => {
+                // The answer keeps the exact text for Copy, including its final newline;
+                // render a bounded preview using the same rows the element API exposes.
+                let mut lines = title.lines();
+                let mut rows: Vec<_> = lines
+                    .by_ref()
+                    .take(48)
+                    .enumerate()
+                    .map(|(i, line)| ViewRow {
+                        id: format!("answer:line:{i}"),
+                        title: if line.is_empty() {
+                            "(blank line)".into()
+                        } else {
+                            line.into()
+                        },
+                        description: if i == 0 {
+                            facts.first().map(|f| f.detail.clone())
+                        } else {
+                            None
+                        },
+                        icon: "text",
+                        selected: i == 0,
+                        word: None,
+                    })
+                    .collect();
+                let omitted = lines.count();
+                if omitted > 0 {
+                    rows.push(ViewRow {
+                        id: "answer:more-lines".into(),
+                        title: format!("{omitted} more lines in the full result"),
+                        description: None,
+                        icon: "text",
+                        selected: false,
+                        word: None,
+                    });
+                }
+                rows
+            }
             Some(Shape::Card { title, facts }) => std::iter::once(ViewRow {
                 id: "answer:card".into(),
                 title: title.clone(),
@@ -298,6 +350,13 @@ impl ScriptListApp {
             .track_scroll(scroll)
             .pb(crate::main_list_footer_overlay_total_padding());
         for (ix, row) in rows.into_iter().enumerate() {
+            if let Some(HostedView::Display(model)) = self.one_window_hosted_view() {
+                list = list.child(crate::components::display_preview::render(
+                    model,
+                    &self.theme,
+                ));
+                continue;
+            }
             let selector = format!("list-row:{}", row.id);
             let form_field = row.id.starts_with("form-field:").then(|| row.id.clone());
             let personal_item = row
@@ -569,6 +628,10 @@ impl ScriptListApp {
                 ElementContentKind::UserContent,
             );
             el.semantic_id = row.id;
+            if matches!(view, Some(HostedView::Display(_))) {
+                el.role = Some("preview".into());
+                el.selectable = Some(false);
+            }
             if view.is_none() || matches!(view, Some(HostedView::Personal(_))) {
                 el.role = Some("row".into());
                 let is_status = el.semantic_id == "personal-list:status";

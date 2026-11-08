@@ -1,0 +1,11 @@
+{
+  "launcher": {"surface":"ScriptList", "activeTab":"Selected text", "enterId":"subject/selection-3/ask", "parts":0},
+  "history-command": {"surface":"ScriptList", "enterId":"builtin/clipboard-history", "parts":0},
+  "history": {"surface":"ClipboardHistoryView", "activeTab":"Clipboard History", "parts":0},
+  "clip-actions": {"surface":"ClipboardHistoryView", "activeTab":"Clip actions", "parts":0},
+  "selection-actions": {"surface":"ClipboardHistoryView", "activeTab":"Selected text", "parts":0},
+  "copy-actions": {"surface":"ClipboardHistoryView", "activeTab":"Copied text", "parts":0},
+  "selection-again": {"surface":"ClipboardHistoryView", "activeTab":"Selected text", "parts":0},
+  "explicit-question": {"surface":"ScriptList", "activeTab":"The model", "enterId":"chat:idle", "parts":1},
+  "back-to-history": {"surface":"ClipboardHistoryView", "activeTab":"Clipboard History", "parts":0}
+}

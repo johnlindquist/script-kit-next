@@ -57,6 +57,36 @@ pub fn launch_application(app: &AppInfo) -> Result<()> {
     Ok(())
 }
 
+/// Opens a new window of the app: launches or activates it, then asks it for File › New Window
+/// through System Events (the app's own ⌘N handler), rather than switching to an existing one.
+pub fn open_new_window(app: &AppInfo) -> Result<()> {
+    crate::runtime_policy::check(crate::runtime_policy::ExternalEffect::OpenExternal)?;
+    crate::runtime_policy::check(crate::runtime_policy::ExternalEffect::NativeInput)?;
+    if !app.path.exists() {
+        anyhow::bail!("{} is no longer installed at {}", app.name, app.path.display());
+    }
+    let name = app.name.replace('"', "");
+    let script = format!(
+        "tell application \"{name}\" to activate\n\
+         delay 0.3\n\
+         tell application \"System Events\" to tell process \"{name}\"\n\
+           try\n\
+             click menu item \"New Window\" of menu \"File\" of menu bar 1\n\
+           on error\n\
+             keystroke \"n\" using command down\n\
+           end try\n\
+         end tell"
+    );
+    let status = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .status()
+        .with_context(|| format!("Failed to open a new {} window", app.name))?;
+    anyhow::ensure!(status.success(), "{} did not open a new window", app.name);
+    info!(app_name = %app.name, "Opened a new application window");
+    Ok(())
+}
+
 /// Launch an application by name
 ///
 /// Convenience function that looks up an application by name and launches it.

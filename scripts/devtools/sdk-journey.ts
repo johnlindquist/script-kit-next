@@ -111,6 +111,11 @@ async function launchSdkChild(claim: OutputClaim, caseId: Case | "keyboard" | "b
       sdk: "scripts/kit-sdk.ts", ...hashes, identity: child.identity, sandbox } };
 }
 
+/** Start only the sealed, two-choice SDK script for a caller-owned interactive journey. */
+export function launchChoiceFixture(claim: OutputClaim) {
+  return launchSdkChild(claim, "submit", SDK_FIXTURE_ID);
+}
+
 export function launchFormCorrectionFixture(claim: OutputClaim, route: "keyboard" | "button" | "cancel") {
   return launchSdkChild(claim, route, "sdk.form-correction.v1");
 }

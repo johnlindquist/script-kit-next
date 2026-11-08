@@ -31,6 +31,7 @@ use crate::theme;
 use crate::ui_foundation::get_vibrancy_background;
 
 mod actions;
+mod composer;
 mod prompt;
 mod render_core;
 mod render_input;
@@ -78,6 +79,9 @@ pub use types::{
     ConversationStarter, ConversationTurn, ConversationTurnRenderKey,
 };
 // Consumers of the public recovery binding also need its callback type.
+pub use composer::{
+    message_turns as chat_message_turns, schedule_choices as chat_schedule_choices,
+};
 #[allow(unused_imports)]
 pub use types::ChatRecoveryCallback;
 

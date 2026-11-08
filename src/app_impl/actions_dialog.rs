@@ -19,17 +19,12 @@ impl ScriptListApp {
         matches!(
             view,
             AppView::BrowserHistoryView { .. }
-                | AppView::BrowserTabsView { .. }
-                | AppView::WindowSwitcherView { .. }
-                | AppView::CurrentAppCommandsView { .. }
                 | AppView::ProcessManagerView { .. }
                 | AppView::SearchAiPresetsView { .. }
                 | AppView::CreateAiPresetView { .. }
                 | AppView::SettingsView { .. }
                 | AppView::FavoritesBrowseView { .. }
-                | AppView::BrowseKitsView { .. }
                 | AppView::MigrateV1View { .. }
-                | AppView::InstalledKitsView { .. }
         )
     }
 
@@ -43,6 +38,7 @@ impl ScriptListApp {
             AppView::ScriptList | AppView::DayPage { .. } => Some(ActionsDialogHost::MainList),
             AppView::ClipboardHistoryView { .. } => Some(ActionsDialogHost::ClipboardHistory),
             AppView::FavoritesBrowseView { .. } => Some(ActionsDialogHost::Favorites),
+            AppView::NotesBrowseView {search} if search.destination.offers_notebook_tools() => Some(ActionsDialogHost::BuiltinList),
             AppView::ThemeChooserView { .. } => Some(ActionsDialogHost::ThemeChooser),
             AppView::EmojiPickerView { .. } => Some(ActionsDialogHost::EmojiPicker),
             AppView::FileSearchView { .. } => Some(ActionsDialogHost::FileSearch),
@@ -50,10 +46,11 @@ impl ScriptListApp {
             AppView::ChatPrompt { .. } => Some(ActionsDialogHost::ChatPrompt),
             AppView::ArgPrompt { .. } => Some(ActionsDialogHost::ArgPrompt),
             AppView::DivPrompt { .. } => Some(ActionsDialogHost::DivPrompt),
-            AppView::EditorPrompt { .. } => Some(ActionsDialogHost::EditorPrompt),
+            AppView::EditorPrompt { .. } | AppView::ScratchPadView { .. } => Some(ActionsDialogHost::EditorPrompt),
             AppView::TemplatePrompt { .. } => Some(ActionsDialogHost::TemplatePrompt),
             AppView::TermPrompt { .. } => Some(ActionsDialogHost::TermPrompt),
             AppView::FormPrompt { .. } => Some(ActionsDialogHost::FormPrompt),
+            AppView::SelectPrompt { .. } => Some(ActionsDialogHost::SelectPrompt),
             AppView::WebcamView { .. } => Some(ActionsDialogHost::WebcamPrompt),
             AppView::AppLauncherView { .. } => Some(ActionsDialogHost::AppLauncher),
             AppView::FlowUxView { .. } | AppView::FlowSessionView { .. } => {
@@ -69,7 +66,8 @@ impl ScriptListApp {
             | AppView::SettingsView { .. }
             | AppView::BrowseKitsView { .. }
             | AppView::MigrateV1View { .. }
-            | AppView::InstalledKitsView { .. } => Some(ActionsDialogHost::BuiltinList),
+            | AppView::InstalledKitsView { .. }
+            | AppView::ScriptTemplateCatalogView { .. } => Some(ActionsDialogHost::BuiltinList),
             _ => None,
         }
     }
@@ -115,6 +113,34 @@ impl ScriptListApp {
         activation: crate::actions::ActionsDialogActivation,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> crate::actions::ActionsDialogActivation {
+        use crate::actions::ActionsDialogActivation as Activation;
+        if let Activation::Executed { action_id, should_close } = &activation {
+            if host == ActionsDialogHost::ClipboardHistory && action_id.starts_with("clip:") {
+                let entry = self.bound_staged_history_entry();
+                let Some(entry) = entry else {
+                    self.retire_staged_history_entry(cx);
+                    return Activation::Blocked {
+                        action_id: action_id.clone(),
+                        reason: Self::CLIP_WITHDRAWN.into(),
+                    };
+                };
+                if *should_close { self.close_actions_popup(host, window, cx); }
+                self.handle_action_with_clipboard_entry(action_id.clone(), Some(entry), window, cx);
+                return activation;
+            }
+        }
+        let outcome = activation.clone();
+        self.apply_actions_dialog_activation(host, activation, window, cx);
+        outcome
+    }
+
+    fn apply_actions_dialog_activation(
+        &mut self,
+        host: ActionsDialogHost,
+        activation: crate::actions::ActionsDialogActivation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         match activation {
             crate::actions::ActionsDialogActivation::DrillDownPushed { .. } => {
@@ -145,6 +171,8 @@ impl ScriptListApp {
                 action_id,
                 should_close,
             } => {
+                if self.activate_view_tab_subject(host, &action_id, should_close, window, cx) { return; }
+                if self.handle_bound_catalog_action(host, &action_id, should_close, window, cx) { return; }
                 let root_unified_context = if should_close
                     && matches!(host, ActionsDialogHost::MainList)
                     && crate::root_unified_result_actions::RootUnifiedResultAction::from_action_id(
@@ -228,6 +256,147 @@ impl ScriptListApp {
             host = ?host,
             action_id = %action_id,
         );
+
+        if host==ActionsDialogHost::BuiltinList && action_id.starts_with("notebook:") { self.run_notebook_action(&action_id,window,cx);return; }
+        if host==ActionsDialogHost::BuiltinList && action_id.starts_with("builtin:") && self.run_builtin_list_action(&action_id,window,cx) { return; }
+        if host == ActionsDialogHost::TemplatePrompt && action_id.starts_with("template:") {
+            let AppView::TemplatePrompt { entity, .. } = &self.current_view else {
+                return;
+            };
+            if self
+                .sdk_actions
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|r| r.name == action_id && r.is_visible()))
+            {
+                self.trigger_action_by_name(&action_id, cx);
+                return;
+            }
+            let instance = entity.entity_id();
+            let epoch = entity.read(cx).dictation_input_revision(cx);
+            match action_id.strip_prefix(&format!("template:{}:{epoch}:", instance.as_u64())) {
+                Some("save") => match entity
+                    .clone()
+                    .update(cx, |p, cx| p.change_defaults(true, cx))
+                {
+                    Ok(()) => self.notice_done("Saved template defaults", cx),
+                    Err(e) => {
+                        self.notice_failed(format!("Couldn’t save template defaults: {e}"), cx)
+                    }
+                },
+                Some("forget") => {
+                    self.one_window_hold(
+                        crate::line_notice::INFO,
+                        "Forget saved template defaults",
+                        Box::new(move |app, cx| {
+                            let AppView::TemplatePrompt { entity, .. } = &app.current_view else {
+                                return;
+                            };
+                            if entity.entity_id() != instance
+                                || entity.read(cx).dictation_input_revision(cx) != epoch
+                            {
+                                return;
+                            }
+                            match entity
+                                .clone()
+                                .update(cx, |p, cx| p.change_defaults(false, cx))
+                            {
+                                Ok(()) => app.notice_done("Forgot saved template defaults", cx),
+                                Err(e) => app.notice_failed(
+                                    format!("Couldn’t forget template defaults: {e}"),
+                                    cx,
+                                ),
+                            }
+                        }),
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
+        if matches!(
+            host,
+            ActionsDialogHost::SelectPrompt
+                | ActionsDialogHost::FormPrompt
+                | ActionsDialogHost::EditorPrompt
+                | ActionsDialogHost::DivPrompt
+        ) {
+            if self.current_actions_host() != Some(host) {
+                return;
+            }
+            // A script keeps ownership of its visible actions, including an ID collision.
+            if self
+                .sdk_actions
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|r| r.name == action_id && r.is_visible()))
+            {
+                self.trigger_action_by_name(&action_id, cx);
+                return;
+            }
+            match &self.current_view {
+                AppView::DivPrompt { entity, .. } => {
+                    entity
+                        .clone()
+                        .update(cx, |p, cx| p.run_review_action(&action_id, window, cx));
+                }
+                AppView::EditorPrompt { entity, .. } | AppView::ScratchPadView { entity, .. } => {
+                    entity
+                        .clone()
+                        .update(cx, |e, cx| e.run_editor_action(&action_id, window, cx));
+                }
+                AppView::SelectPrompt { entity, .. } => {
+                    entity
+                        .clone()
+                        .update(cx, |p, cx| p.run_marked_group_action(&action_id, cx));
+                }
+                AppView::FormPrompt { entity, .. } => {
+                    let instance = entity.entity_id().as_u64();
+                    let form = entity.read(cx);
+                    let prefix = form.context_action_prefix(instance, cx);
+                    match action_id.strip_prefix(&prefix) {
+                        Some("extent") => entity
+                            .clone()
+                            .update(cx, |p, cx| p.toggle_focused_extent(cx)),
+                        Some("reset") => {
+                            let epoch = form.dictation_input_revision(cx);
+                            self.one_window_hold(
+                                crate::line_notice::INFO,
+                                "Reset form",
+                                Box::new(move |app, cx| {
+                                    let AppView::FormPrompt { entity, .. } = &app.current_view
+                                    else {
+                                        return;
+                                    };
+                                    if entity.entity_id().as_u64() != instance
+                                        || entity.read(cx).dictation_input_revision(cx) != epoch
+                                    {
+                                        app.one_window_notice(
+                                            crate::line_notice::INFO,
+                                            "Form changed · kept your edits",
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if !entity.clone().update(cx, |p,cx|p.reset_for_next_participant(cx)) {
+                                        app.notice_failed("Couldn’t reset the form: form revision exhausted",cx);
+                                        return;
+                                    }
+                                    app.one_window_notice(
+                                        crate::line_notice::INFO,
+                                        "Form reset",
+                                        cx,
+                                    );
+                                }),
+                                cx,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
 
         // Run 12 Pass 9 — cmdk-safe-action-effects dispatch. When the dialog's
         // chosen row id is `menu_syntax:<original-id>`, route through
@@ -1192,6 +1361,7 @@ impl ScriptListApp {
             ActionsDialogHost::EditorPrompt => FocusRequest::editor_prompt(),
             ActionsDialogHost::TemplatePrompt => FocusRequest::template_prompt(),
             ActionsDialogHost::FormPrompt => FocusRequest::form_prompt(),
+            ActionsDialogHost::SelectPrompt => FocusRequest::select_prompt(),
             ActionsDialogHost::DivPrompt => FocusRequest::div_prompt(),
             ActionsDialogHost::TermPrompt => FocusRequest::term_prompt(),
             ActionsDialogHost::WebcamPrompt => FocusRequest::div_prompt(),
@@ -1278,6 +1448,7 @@ impl ScriptListApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let context_return = self.has_staged_view_subject().then(|| Self::tab_ai_return_focus_target_for_view(&self.current_view));
         let overlay_depth_before_on_close = self.focus_coordinator.overlay_depth();
         let on_close_callback = self
             .actions_dialog
@@ -1308,12 +1479,12 @@ impl ScriptListApp {
             self.pop_focus_overlay(cx);
         }
 
-        self.request_focus_restore_for_actions_host(host);
+        if let Some(target) = context_return { self.request_focus(target,cx); } else { self.request_focus_restore_for_actions_host(host); }
         self.clear_actions_context_for_host(host);
 
         // Apply restored focus immediately rather than deferring to next render.
         // pop_focus_overlay sets pending_focus to the saved target (e.g. ChatPrompt).
-        if !self.apply_pending_focus(window, cx) {
+        if !self.apply_pending_focus_with_policy(true, window, cx) {
             // Fallback: focus app root if no pending focus was applied
             window.focus(&self.focus_handle, cx);
         }

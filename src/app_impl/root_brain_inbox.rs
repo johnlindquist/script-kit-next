@@ -276,3 +276,72 @@ impl ScriptListApp {
         true
     }
 }
+
+/// What can be done to one inbox item besides opening it: snooze it out of sight until
+/// tomorrow morning (it comes back on its own), or mark it done.
+pub(crate) fn root_brain_inbox_item_actions(id: i64) -> Vec<crate::actions::Action> {
+    vec![
+        crate::actions::Action::new(
+            format!("brain_inbox_snooze:{id}"),
+            "Snooze until tomorrow morning",
+            Some("Hide it until 9:00 tomorrow; it comes back in the inbox then".to_string()),
+            crate::actions::ActionCategory::ScriptContext,
+        )
+        .with_icon(crate::designs::icon_variations::IconName::Refresh)
+        .with_section("Inbox"),
+        crate::actions::Action::new(
+            format!("brain_inbox_done:{id}"),
+            "Mark done",
+            Some("Resolve it and remove it from the inbox".to_string()),
+            crate::actions::ActionCategory::ScriptContext,
+        )
+        .with_icon(crate::designs::icon_variations::IconName::Check)
+        .with_section("Inbox"),
+    ]
+}
+
+impl ScriptListApp {
+    /// Snooze or resolve an inbox item from its actions. Returns false for other action ids.
+    pub(crate) fn handle_brain_inbox_item_action(
+        &mut self,
+        action_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(id) = action_id
+            .strip_prefix("brain_inbox_done:")
+            .and_then(|id| id.parse::<i64>().ok())
+        {
+            self.resolve_root_brain_inbox_item(id, cx);
+            self.notice_done("Marked done", cx);
+            return true;
+        }
+        let Some(id) = action_id
+            .strip_prefix("brain_inbox_snooze:")
+            .and_then(|id| id.parse::<i64>().ok())
+        else {
+            return false;
+        };
+        let until = crate::brain::inbox::tomorrow_morning(chrono::Local::now());
+        let saved = if let MainServices::OwnedFixtures(sources) = &mut self.main_services {
+            Arc::make_mut(sources).brain_inbox.retain(|item| item.id != id);
+            true
+        } else if crate::runtime_policy::is_owned_evaluation() {
+            false
+        } else {
+            crate::brain::inbox::snooze_inbox_item(id, until).unwrap_or(false)
+        };
+        if !saved {
+            self.notice_failed("Couldn't snooze it: the inbox item changed", cx);
+            return true;
+        }
+        self.commit_main_menu_results_refresh("brain_inbox_item_snoozed", None, cx, |app, _cx| {
+            let changed = app.root_search.remove_root_brain_inbox_item(id);
+            if changed {
+                app.invalidate_root_passive_and_grouped_cache();
+            }
+            changed
+        });
+        self.notice_done("Snoozed until tomorrow at 9:00", cx);
+        true
+    }
+}

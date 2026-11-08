@@ -6,7 +6,7 @@
 //! it translates between the reducer's rows and the launcher's search results, runs what the
 //! reducer says to run, and moves the window where the reducer says.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ pub(crate) struct OneWindowHost {
     /// The fixed height the main list's window is at or was last asked to take; cleared while a
     /// prompt sizes the window its own way.
     pub(super) height: Option<f32>,
+    /// Mode of the launcher that opened a view; a numbered or direct hotkey has no return mode.
+    pub(crate) return_mode: Option<crate::MainWindowMode>,
     pub(super) window: Option<gpui::AnyWindowHandle>,
     /// Words the reducer put in the input; their echo from the input isn't typing.
     echo: Option<String>,
@@ -54,6 +56,8 @@ pub(crate) struct OneWindowHost {
     pub(super) handoff_draft: Option<super::handoff::OpenDraft>,
     jev_asked: u64,
     jev_pending: Option<(u64, String)>,
+    jev_timed_out: Option<u64>,
+    jev_responses: u64,
     /// A row that ran and opened something; its title is what finished when that ends.
     finishing: Option<Row>,
     last_run: Option<Row>,
@@ -63,6 +67,8 @@ pub(crate) struct OneWindowHost {
     pub(crate) learns: super::learns::LearnsHost,
     pub(crate) cursor_voice: crate::CursorHost,
     pub(super) ledger: super::ledger_view::LedgerHost,
+    pub(super) timers: sk_one_window::countdown::Timers,
+    pub(super) timer_undo: Option<u64>,
     /// The form, answer or note open in place of the list.
     pub(super) view: Option<super::views::HostedView>,
     /// The input's words the open view last took.
@@ -84,6 +90,8 @@ pub(crate) struct OneWindowHost {
     /// What each name the list last drew stands for, so a name the reducer keeps under the
     /// highlight still draws and runs when a search for the same words leaves it out.
     names_drawn: HashMap<String, SearchResult>,
+    /// Preserved pixels are not authority to run a withdrawn or changed command.
+    pub(crate) retired_keys: HashSet<String>,
 }
 
 /// What the reducer did with one event.
@@ -205,7 +213,15 @@ fn jev_rows(readings: &[JevRow]) -> Vec<Row> {
     readings
         .iter()
         .map(|reading| {
-            let row = Row::new(reading.key.clone(), reading.plan.title.clone());
+            let mut row = Row::new(reading.key.clone(), reading.plan.title.clone());
+            row.p = Some(reading.plan.probability as f32);
+            // Only a plain, one-step launch duplicates a name. "Move Slack" and
+            // compound plans are useful alternatives even if Slack is listed.
+            if reading.plan.clauses.is_empty() {
+                if let [crate::intent::Step::Command { command }] = reading.plan.steps.as_slice() {
+                    row.target = Some(command.name.clone());
+                }
+            }
             if crate::intent::launcher::unavailable(&reading.plan).is_some() {
                 row.with_enter_label("Unavailable")
             } else {
@@ -301,7 +317,7 @@ impl ScriptListApp {
             }))
         .then(|| {
             (
-                self.one_window_enter_label(),
+                self.one_window_visible_enter(),
                 self.one_window_enter_arming(),
             )
         });
@@ -326,6 +342,14 @@ impl ScriptListApp {
             ) {
                 self.one_window_host.fill_preview =
                     self.one_window_host.fill_preview.wrapping_add(1);
+            }
+            if matches!(&event, Event::Text(s) if self.one_window_host.jev_pending.as_ref().is_some_and(|(_,words)| words != s))
+                || matches!(
+                    &event,
+                    Event::Dismissed | Event::Summon | Event::View(_) | Event::Stage(_)
+                )
+            {
+                self.one_window_cancel_jev();
             }
             let typed = matches!(event, Event::Text(_));
             let outcome = self.one_window.handle(now, event);
@@ -414,8 +438,8 @@ impl ScriptListApp {
         self.one_window_views_follow(cx);
         self.one_window_after_turn();
         self.one_window_remember_runs(now, cx);
-        if previous_capsule.is_some_and(|(label, arming)| {
-            arming != self.one_window_enter_arming() || label != self.one_window_enter_label()
+        if previous_capsule.is_some_and(|(target, arming)| {
+            arming != self.one_window_enter_arming() || target != self.one_window_visible_enter()
         }) {
             self.one_window_in_window_later(cx, |app, window, cx| {
                 if app.one_window_host.window == Some(window.window_handle())
@@ -434,13 +458,56 @@ impl ScriptListApp {
     /// A key the list got. The reducer sees the row the user is on first, and the highlight
     /// follows wherever the key moved it.
     pub(crate) fn one_window_key(&mut self, key: Key, cx: &mut Context<Self>) -> Handled {
-        self.one_window_follow_host_selection(cx);
+        if matches!(key, Key::Enter | Key::CmdK) && self.one_window_name_is_retired() {
+            return Handled {
+                consumed: true,
+                ignored: true,
+                ..Default::default()
+            };
+        }
+        if matches!(self.current_view, AppView::ScriptList)
+            && !self.one_window.in_view()
+            && matches!(key, Key::Enter | Key::CmdDigit(_) | Key::CmdK | Key::Space)
+            && (!self.root_search.query_is_current()
+                || self.main_menu_committed_query_stamp()
+                    != self.root_search.computed_query_stamp())
+        {
+            return Handled {
+                consumed: true,
+                ignored: true,
+                ..Default::default()
+            };
+        }
+        let navigating = matches!(key, Key::Up | Key::Down);
+        if navigating {
+            self.one_window_follow_host_selection(cx);
+        } else if matches!(key, Key::Enter | Key::CmdK)
+            && self.one_window_owns_list()
+            && !self.one_window_view_covers_list()
+            && !self.one_window_shows_every_result()
+            && self.one_window_host_position() != Some(self.one_window.list().sel)
+        {
+            // Resolving an activation is not a selection gesture. Don't let an
+            // unsynchronized highlight authorize a different reducer row.
+            return Handled {
+                consumed: true,
+                ignored: true,
+                ..Default::default()
+            };
+        }
         let before = self.one_window_jev_token();
         let handled = self.one_window_handle(Event::Key(key), cx);
         if self.one_window_jev_token() != before {
             self.one_window_republish("one_window_key", cx);
         }
-        self.one_window_show_selection(cx);
+        self.one_window_show_selection(
+            if navigating {
+                MainMenuSelectionOrigin::Keyboard
+            } else {
+                MainMenuSelectionOrigin::ProviderReconciliation
+            },
+            cx,
+        );
         handled
     }
 
@@ -449,6 +516,12 @@ impl ScriptListApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<MainMenuDispatchResult> {
+        if let Some(block) = self.one_window_visible_enter().blocked {
+            // An obsolete binding is terminal. There is no confirmation to
+            // complete, nor a pending Return for the next provider response.
+            self.update_main_menu_dispatch_status("refused", Some(block.code()));
+            anyhow::bail!(block.code());
+        }
         let handled = self.one_window_key(Key::Enter, cx);
         if let Some(error) = handled.run_error {
             return Err(error);
@@ -475,7 +548,7 @@ impl ScriptListApp {
             .and_then(|row| row.selectable_ordinal)
     }
 
-    /// The highlight moved by pointer, agent or a publication: the reducer's follows.
+    /// Mirror a deliberate movement into the reducer; never use this to publish results.
     pub(crate) fn one_window_follow_host_selection(&mut self, cx: &mut Context<Self>) {
         if self.one_window_shows_every_result() {
             self.one_window_name_every_results_enter(cx);
@@ -494,16 +567,17 @@ impl ScriptListApp {
 
     /// In every result's view, ↵ names what the highlighted result does, as it does in the
     /// launcher.
-    fn one_window_name_every_results_enter(&mut self, cx: &mut Context<Self>) {
-        let Some(crate::ResolvedMainMenuSelection::SearchResult { result, .. }) =
-            self.painted_main_menu_selected_subject()
-        else {
-            return;
+    pub(super) fn one_window_name_every_results_enter(&mut self, cx: &mut Context<Self>) {
+        let label = match self.painted_main_menu_selected_subject() {
+            Some(crate::ResolvedMainMenuSelection::SearchResult { result, .. }) => {
+                crate::ui_window::main_window_result_action_label(
+                    result,
+                    crate::ui_window::footer_frontmost_app_name().as_deref(),
+                )
+            }
+            None => "Choose a result".to_string(),
+            _ => return,
         };
-        let label = crate::ui_window::main_window_result_action_label(
-            result,
-            crate::ui_window::footer_frontmost_app_name().as_deref(),
-        );
         let target =
             sk_one_window::EnterTarget::new(super::learns::OwnView::AllResults.name(), label);
         if self.one_window.enter_target(self.one_window_clock()) != target {
@@ -511,21 +585,39 @@ impl ScriptListApp {
         }
     }
 
-    pub(super) fn one_window_show_selection(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn one_window_show_selection(
+        &mut self,
+        origin: MainMenuSelectionOrigin,
+        cx: &mut Context<Self>,
+    ) {
         if self.one_window_view_covers_list() || self.one_window_shows_every_result() {
             return;
         }
         let position = self.one_window.list().sel;
-        let Some(grouped_index) = self
+        let Some(row) = self
             .main_menu_committed_rows()
             .iter()
             .find(|row| row.selectable_ordinal == Some(position))
-            .map(|row| row.grouped_index)
         else {
             return;
         };
-        if grouped_index != self.selected_index {
+        let grouped_index = row.grouped_index;
+        if grouped_index == self.selected_index {
+            return;
+        }
+        if origin == MainMenuSelectionOrigin::Keyboard {
             self.set_selected_index(grouped_index, "one_window", cx);
+        } else {
+            use crate::scrolling::list_interaction::MainMenuSelectionIntent::{
+                AutomaticAnchor, ExplicitAnchor,
+            };
+            if origin == MainMenuSelectionOrigin::ProviderReconciliation
+                && matches!(self.main_menu_selection_intent(),
+                AutomaticAnchor { stable_key } | ExplicitAnchor { stable_key } if stable_key != &row.stable_key)
+            {
+                return;
+            }
+            self.select_main_menu_row(grouped_index, origin, cx);
         }
     }
 
@@ -544,6 +636,8 @@ impl ScriptListApp {
         {
             return;
         }
+        self.one_window_host.names_drawn.clear();
+        self.one_window_host.retired_keys.clear();
         self.settle_intent_oracle_slot();
         let mut turn = vec![Event::Text(text.to_string())];
         if self.intent_launcher.is_off()
@@ -649,8 +743,12 @@ impl ScriptListApp {
         {
             return (grouped, flat, true);
         }
-        if self.one_window.text() != text && !self.one_window.in_view() {
-            self.one_window_handle(Event::Text(text.to_string()), cx);
+        // Only the input owner may change the words. A cache rebuild can arrive
+        // after another keystroke; never replay its prefix as a user event.
+        if text != self.filter_text
+            || (!self.one_window.in_view() && self.one_window.text() != text)
+        {
+            return (Vec::new(), Vec::new(), true);
         }
         let results = if text.trim().is_empty() {
             let (rows, results) = self.one_window_suggestions(&grouped, &flat);
@@ -659,13 +757,19 @@ impl ScriptListApp {
         } else {
             let (rows, results) = self.one_window_names(&grouped, &flat, text);
             let (rows, mut results) = self.one_window_more_names(text, rows, results, cx);
-            self.one_window_handle(Event::Names(rows), cx);
+            self.one_window_handle(Event::names(text, rows), cx);
+            // Keep the original painted row when a source withdraws or changes
+            // the command, but not its authority to execute.
             for row in &self.one_window.list().names {
-                if results.contains_key(&row.key) {
-                    continue;
-                }
-                if let Some(result) = self.one_window_host.names_drawn.get(&row.key) {
-                    results.insert(row.key.clone(), result.clone());
+                if let Some(old) = self.one_window_host.names_drawn.get(&row.key) {
+                    if results.get(&row.key).is_none_or(|r| {
+                        r.main_menu_content_fingerprint() != old.main_menu_content_fingerprint()
+                    }) {
+                        if let Some(key) = old.stable_selection_key() {
+                            self.one_window_host.retired_keys.insert(key);
+                        }
+                        results.insert(row.key.clone(), old.clone());
+                    }
                 }
             }
             self.one_window_host.names_drawn = results.clone();
@@ -751,10 +855,76 @@ impl ScriptListApp {
             results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
             rows.push(row);
         }
+        for row in self
+            .one_window_host
+            .timers
+            .rows(text, self.one_window_host.now)
+        {
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        if let Some(display) = sk_one_window::display::Display::request(text) {
+            let row = display.row();
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        let named_helper = match text.trim().to_ascii_lowercase().as_str() {
+            "speak" | "read aloud" | "text to speech" | "speak text" => Some(
+                Row::new(
+                    "quick-tool:speech-reference",
+                    "Read text aloud · say() SDK command",
+                )
+                .with_sub(
+                    "See the local macOS text-to-speech command and its arguments; no audio plays",
+                )
+                .with_enter_label("See command"),
+            ),
+            "days until" => Some(
+                Row::new("quick-tool:date-entry", "Count days until a date")
+                    .with_sub("Choose a date, or type days until YYYY-MM-DD")
+                    .with_enter_label("Choose date"),
+            ),
+            _ => None,
+        };
+        if let Some(row) = named_helper {
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        for row in local_tool_rows(text) {
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        if sk_one_window::quick_lines::wants_compare(text) {
+            if let Some((s, c)) = self.one_window.comparison_pair() {
+                let row = Row::new(
+                    format!("quick-tool:compare/{}/{}", s.id, c.id),
+                    "Compare selected and copied text",
+                )
+                .with_sub("Show the first differing line locally; neither text is changed")
+                .with_enter_label("Compare text");
+                results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+                rows.push(row);
+            }
+        }
+        if let Some(dice) = sk_one_window::dice::Dice::request(text) {
+            let row = dice.row();
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        if let Some(draw) = sk_one_window::quick_tools::NumberDraw::request(text) {
+            let row = draw.row();
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
+        if let Some(row) = sk_one_window::quick_tools::coin_row(text) {
+            results.insert(row.key.clone(), super::ledger_view::own_row_result(&row));
+            rows.push(row);
+        }
         if let Some((row, result)) = self.one_window_capture_row(text) {
             results.insert(row.key.clone(), result);
             rows.push(row);
         }
+        let exact_alias = self.find_alias_match(text.trim());
         let mut keys: std::collections::HashSet<String> = results.keys().cloned().collect();
         for item in grouped {
             let GroupedListItem::Item(index) = item else {
@@ -786,6 +956,9 @@ impl ScriptListApp {
                 Some((_, rank)) => fallbacks.push((rank, row.fallback(), result)),
                 None => names.push((
                     Row {
+                        exact_alias: exact_alias
+                            .as_ref()
+                            .is_some_and(|alias| alias.is_target(result)),
                         learned: learned.is_some()
                             && learned == result.history_result_key().as_deref(),
                         ..row
@@ -804,16 +977,14 @@ impl ScriptListApp {
         // above a command that merely contains the word. Each of those is listed even when
         // spreading rows across sources would leave it to "See All".
         let typed = text.trim().to_lowercase();
-        let alias = (!typed.is_empty())
-            .then(|| self.find_alias_match(text.trim()))
-            .flatten();
         let rank = |at: usize| {
             let (row, result) = &names[at];
-            let aliased = alias.as_ref().is_some_and(|alias| alias.is_target(result));
+            let aliased = row.exact_alias;
             let exact = result.name().trim().to_lowercase() == typed;
-            (!aliased, !row.learned, !exact)
+            let exact_app = exact && matches!(result, SearchResult::App(_));
+            (!aliased, !row.learned, !exact, !exact_app)
         };
-        let plain = (true, true, true);
+        let plain = (true, true, true, true);
         let mut picked = pick_across_sources(&sources, budget);
         let mut must: Vec<usize> = (0..names.len()).filter(|&at| rank(at) != plain).collect();
         must.sort_by_key(|&at| (rank(at), at));
@@ -838,11 +1009,26 @@ impl ScriptListApp {
             results.insert(row.key.clone(), (*result).clone());
             rows.push(row.clone());
         }
+        // Revalidate already painted names against the full candidate set: not
+        // ranking in the new top three is different from being unavailable.
+        for (row, result) in &names {
+            if self
+                .one_window
+                .list()
+                .names
+                .iter()
+                .any(|prior| prior.key == row.key)
+            {
+                results
+                    .entry(row.key.clone())
+                    .or_insert_with(|| (*result).clone());
+            }
+        }
         if names.len() > picked.len() {
             rows.push(
                 Row::new(
                     format!("{}{text}", sk_one_window::contract::ALL_RESULTS_KEY),
-                    sk_one_window::contract::words::see_all(names.len()),
+                    "See all results",
                 )
                 .with_icon("list")
                 .with_score(0)
@@ -912,13 +1098,24 @@ impl ScriptListApp {
         };
         match shown {
             Some((row, stale)) => {
-                let plan = self.intent_launcher.plan(text, &row.key);
+                let plan = (!stale)
+                    .then(|| self.intent_launcher.plan(text, &row.key))
+                    .flatten();
                 IntentMatch {
-                    subtitle: super::work::needs_subtitle(&row, self.one_window.work())
-                        .or_else(|| plan.as_deref().map(jev_row_subtitle))
-                        .or_else(|| row.sub.clone())
-                        .unwrap_or_default(),
-                    title: row.title,
+                    subtitle: if stale {
+                        String::new()
+                    } else {
+                        super::work::needs_subtitle(&row, self.one_window.work())
+                            .or_else(|| plan.as_deref().map(jev_row_subtitle))
+                            .or_else(|| row.sub.clone())
+                            .unwrap_or_default()
+                    },
+                    title: list
+                        .jev
+                        .get(slot)
+                        .and_then(|s| s.displayed_title())
+                        .unwrap_or_default()
+                        .to_owned(),
                     verb: plan.as_deref().map_or("Run", crate::intent::plan_verb),
                     reading: false,
                     stale,
@@ -942,7 +1139,8 @@ impl ScriptListApp {
             return;
         }
         if self.one_window_owns_list() {
-            self.one_window_show_selection(cx);
+            self.one_window.published_list();
+            self.one_window_show_selection(MainMenuSelectionOrigin::ProviderReconciliation, cx);
         }
         self.one_window_follow_own_selection(cx);
         // Re-anchoring the old first suggestion would scroll the entire new subject panel
@@ -1046,6 +1244,7 @@ impl ScriptListApp {
         cx: &mut Context<Self>,
     ) {
         self.one_window_host.jev_asked += 1;
+        self.one_window_host.jev_timed_out = None;
         let id = self.one_window_host.jev_asked;
         self.one_window_host.jev_pending = Some((id, text.clone()));
         self.ask_jev(id, text, screen, cx);
@@ -1057,6 +1256,7 @@ impl ScriptListApp {
     }
 
     pub(super) fn one_window_cancel_jev(&mut self) {
+        self.one_window_host.jev_timed_out = None;
         self.one_window_host.jev_pending = None;
     }
 
@@ -1069,6 +1269,7 @@ impl ScriptListApp {
         result: Result<Plan, JevError>,
         cx: &mut Context<Self>,
     ) {
+        self.one_window_host.jev_responses = self.one_window_host.jev_responses.saturating_add(1);
         let current = self
             .one_window_host
             .jev_pending
@@ -1080,6 +1281,19 @@ impl ScriptListApp {
             return;
         }
         self.one_window_host.jev_pending = None;
+        // A late success may improve this list, never execute an abandoned Return.
+        if self.one_window_host.jev_timed_out.take() == Some(id)
+            && (result.is_err()
+                || screen != self.intent_screen_key()
+                || !self.one_window_owns_list()
+                || self.filter_text != text
+                || self.one_window.list().text != text
+                || self.one_window.is_away()
+                || self.one_window.in_view()
+                || self.one_window.list().held.is_some())
+        {
+            return;
+        }
         if screen != self.intent_screen_key() {
             self.one_window_talk_unread(&text, cx);
             self.one_window_handle(Event::JevDown { text }, cx);
@@ -1121,10 +1335,16 @@ impl ScriptListApp {
         let Some((_, text)) = self
             .one_window_host
             .jev_pending
-            .take_if(|(pending, _)| *pending == id)
+            .as_ref()
+            .filter(|(pending, _)| *pending == id)
+            .cloned()
         else {
             return;
         };
+        // Fall back at the deadline and release any waiting Return, but keep the
+        // identity until completion. A slow answer for this *same* screen may
+        // still fill the slots. Typing, changing views and retry invalidate it.
+        self.one_window_host.jev_timed_out = Some(id);
         tracing::info!(target: "script_kit::intent", event = "jev_timed_out");
         self.one_window_talk_unread(&text, cx);
         self.one_window_handle(Event::JevDown { text }, cx);
@@ -1165,6 +1385,134 @@ impl ScriptListApp {
         if row.key.starts_with("personal/view/") {
             return self.open_personal_view(&row, cx);
         }
+        if let Some(id) = row.key.strip_prefix("quick-display:") {
+            let mut display = sk_one_window::display::Display::request(&self.filter_text)
+                .filter(|d| d.id() == id)
+                .ok_or_else(|| anyhow::anyhow!("display_query_changed"))?;
+            display.activate();
+            display.deal(super::text_tools::random_word());
+            let seed = display.text.clone();
+            self.one_window_open_hosted(super::views::HostedView::Display(display), Some(seed), cx);
+            return Ok(());
+        }
+        if self.run_countdown_row(&row.key, cx) {
+            return Ok(());
+        }
+        if row.key == "quick-tool:speech-reference" {
+            let entries = crate::mcp_resources::sdk_reference_entries_for_ui();
+            let selected = crate::mcp_resources::filter_sdk_reference_entries(&entries, "say")
+                .iter()
+                .position(|&index| entries[index].name == "say")
+                .ok_or_else(|| anyhow::anyhow!("speech_reference_unavailable"))?;
+            self.open_builtin_filterable_view(
+                AppView::SdkReferenceView {
+                    filter: "say".into(),
+                    selected_index: selected,
+                    entries,
+                },
+                "Search SDK functions…",
+                true,
+                cx,
+            );
+            self.filter_text = "say".into();
+            self.pending_filter_sync = true;
+            cx.notify();
+            return Ok(());
+        }
+        if self.run_local_tool_row(&row, cx)? {
+            return Ok(());
+        }
+        if row.key == "quick-tool:date-entry" {
+            let original = self.filter_text.clone();
+            let date = chrono::Local::now().date_naive() + chrono::Days::new(7);
+            let words = format!("days until {date}");
+            let handle = crate::get_main_window_handle()
+                .ok_or_else(|| anyhow::anyhow!("date_entry_window_unavailable"))?;
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    entity.update(cx, |app, cx| {
+                        if matches!(app.current_view, AppView::ScriptList)
+                            && app.filter_text == original
+                        {
+                            let end = words.len();
+                            app.set_filter_text_and_cursor_immediate(words, end, window, cx);
+                            app.gpui_input_state.update(cx, |s, cx| {
+                                s.set_selection_focused("days until ".len(), end, window, cx)
+                            });
+                        }
+                    })
+                });
+            });
+            return Ok(());
+        }
+        if row.key.starts_with("quick-tool:compare/") {
+            anyhow::ensure!(
+                sk_one_window::quick_lines::wants_compare(&self.filter_text),
+                "comparison_query_changed"
+            );
+            let (s, c) = self
+                .one_window
+                .comparison_pair()
+                .filter(|(s, c)| row.key == format!("quick-tool:compare/{}/{}", s.id, c.id))
+                .ok_or_else(|| anyhow::anyhow!("comparison_subjects_changed"))?;
+            self.one_window_open_local_answer(
+                "Compare text",
+                sk_one_window::quick_lines::first_difference(&s.source.body, &c.source.body),
+                "First difference between the two texts",
+                sk_one_window::form::Source::Known("selection and approved copy".into()),
+                cx,
+            );
+            return Ok(());
+        }
+        if row.key.starts_with("quick-dice:") {
+            let dice = sk_one_window::dice::Dice::request(&self.filter_text)
+                .filter(|d| d.key() == row.key)
+                .ok_or_else(|| anyhow::anyhow!("dice_changed"))?;
+            self.one_window_open_local_answer(
+                "Dice",
+                dice.result(super::text_tools::random_word),
+                "Each face and its sum",
+                sk_one_window::form::Source::Known("dice roll".into()),
+                cx,
+            );
+            return Ok(());
+        }
+        if row.key.starts_with("quick-tool:random:") {
+            let draw = sk_one_window::quick_tools::NumberDraw::request(&self.filter_text)
+                .filter(|draw| draw.key() == row.key)
+                .ok_or_else(|| anyhow::anyhow!("number_range_changed"))?;
+            let n = draw.draw(|| {
+                let id = uuid::Uuid::new_v4();
+                let bytes = id.as_bytes();
+                u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            });
+            let (low, high) = draw.bounds();
+            self.one_window_open_local_answer(
+                "Random number",
+                n.to_string(),
+                &format!("Draw from {low} to {high}"),
+                sk_one_window::form::Source::Known("number draw".into()),
+                cx,
+            );
+            return Ok(());
+        }
+        if row.key == sk_one_window::quick_tools::COIN {
+            // A UUID v4 payload bit (outside its fixed version/variant bits).
+            let side = if uuid::Uuid::new_v4().as_bytes()[0] & 1 == 0 {
+                "Heads"
+            } else {
+                "Tails"
+            };
+            self.one_window_open_local_answer(
+                "Flip a coin",
+                side.to_string(),
+                "Coin toss",
+                sk_one_window::form::Source::Known("coin toss".into()),
+                cx,
+            );
+            return Ok(());
+        }
         if super::personal_rules::is_rule_row(&row) {
             return self.run_personal_rule(&row, cx);
         }
@@ -1173,6 +1521,15 @@ impl ScriptListApp {
         }
         if self.one_window_route_work(&row, cx) {
             return Ok(());
+        }
+        if self
+            .one_window_host
+            .names_drawn
+            .get(&row.key)
+            .and_then(SearchResult::stable_selection_key)
+            .is_some_and(|key| self.one_window_host.retired_keys.contains(&key))
+        {
+            anyhow::bail!("one_window_subject_unavailable");
         }
         self.one_window_host.last_run = Some(row.clone());
         self.one_window_host.finishing = Some(row.clone());
@@ -1206,24 +1563,32 @@ impl ScriptListApp {
             );
             anyhow::bail!("intent_plan_missing");
         }
-        let list = self.one_window.list();
-        let position = list
-            .visible()
-            .iter()
-            .position(|item| list.row(item).is_some_and(|shown| shown.key == row.key))
-            .ok_or_else(|| anyhow::anyhow!("one_window_row_not_listed"))?;
+        // The renderer can omit or regroup a row. The reducer's ordinal is not
+        // authority to execute the committed occupant of that position.
+        let key = self
+            .one_window_host
+            .names_drawn
+            .get(&row.key)
+            .and_then(SearchResult::stable_selection_key)
+            .unwrap_or_else(|| row.key.clone());
         let grouped_index = self
             .main_menu_committed_rows()
             .iter()
-            .find(|projected| projected.selectable_ordinal == Some(position))
+            .find(|projected| projected.stable_key == key && projected.eligibility.activatable)
             .map(|projected| projected.grouped_index)
             .ok_or_else(|| anyhow::anyhow!("one_window_row_not_published"))?;
         if grouped_index != self.selected_index {
-            self.select_main_menu_row(grouped_index, MainMenuSelectionOrigin::Keyboard, cx);
+            anyhow::ensure!(
+                self.select_main_menu_row(grouped_index, MainMenuSelectionOrigin::Keyboard, cx),
+                "one_window_selection_stale"
+            );
         }
+        let observation = self
+            .selected_row_dispatch_observation()
+            .filter(|seen| seen.stable_key == key)
+            .ok_or_else(|| anyhow::anyhow!("one_window_selection_stale"))?;
         self.one_window_remember_rerun(&row);
-        let observation = self.selected_row_dispatch_observation();
-        self.run_selected_row(observation, cx).map(|_| ())
+        self.run_selected_row(Some(observation), cx).map(|_| ())
     }
 
     /// An app launched from the list: the reducer hides the window and records it.
@@ -1281,6 +1646,30 @@ impl ScriptListApp {
         let list = self.one_window.list();
         let now = self.one_window_peek_now(cx);
         let cursor_voice = self.cursor_voice_state();
+        // A staged dialog owns Return and selection, not the reducer list underneath it.
+        let stage = self.one_window_view_staged().map(|(_, dialog)| {
+            let dialog = dialog.read(cx);
+            let rows = crate::components::staged_actions::staged_action_rows(dialog);
+            rows.iter().position(|row| row.selected).map(|index| {
+                let row = &rows[index];
+                (
+                    index,
+                    sk_one_window::EnterTarget::new(
+                        format!("action:{}", row.id),
+                        row.title.clone(),
+                    ),
+                )
+            })
+        });
+        let (selected, enter, armed) = match stage {
+            Some(Some((index, target))) => (Some(index), Some(target), false),
+            Some(None) => (None, None, false),
+            None => (
+                Some(list.sel),
+                Some(self.one_window_visible_enter()),
+                self.one_window_enter_arming(),
+            ),
+        };
         let marks = {
             let input = self.gpui_input_state.read(cx);
             let value = input.value();
@@ -1301,30 +1690,40 @@ impl ScriptListApp {
             "owned": self.one_window_owns_list(),
             "text": self.one_window.text(),
             "cursorDictation":cursor_voice,
+            "localDisplay": match self.one_window_hosted_view() {
+                Some(super::views::HostedView::Display(d))=>Some(serde_json::json!({"kind":d.id(),"length":d.text.chars().count(),"hex":if d.kind==sk_one_window::display::Kind::Color{d.value()}else{None},"qrModules":d.qr().map(|g|g.size),"bpm":d.bpm(),"beat":d.beat.map(|b|b.number),"palette":d.palette().map(|colors|colors.map(|rgb|format!("#{rgb:06X}"))),"stopwatch":d.watch.map(|w|serde_json::json!({"elapsedMs":w.shown_ms,"running":w.running,"shown":sk_one_window::play::clock(w.shown_ms)})),"hangman":d.game.as_ref().map(|g|serde_json::json!({"board":g.board(),"letters":g.letters(),"misses":g.misses,"over":g.over(),"status":g.status()})),"tree":d.tree().map(|t|t.edges().into_iter().map(|(p,c)|serde_json::json!([p,c])).collect::<Vec<_>>()),"guessField":(d.kind==sk_one_window::display::Kind::Hangman).then(||d.text.clone())})),_=>None,
+            },
+            "countdown": self.one_window_host.timers.active().map(|t| serde_json::json!({
+                "id": t.id, "durationSeconds": t.seconds, "remainingMs": t.due.saturating_sub(now),
+            })),
             "marks": marks,
             "inputWords": self.gpui_input_state.read(cx).value().to_string(),
             "context": self.one_window.context(),
             "chipAt": self.one_window.chip_at(),
             "agentOwns": self.one_window.agent_owns(),
-            "subjectTabs": self.subject_tab_elements(),
+            "subjectTabs": if self.has_launcher_tabs() && !self.cursor_dictation_pending() { self.subject_tab_elements() } else { self.view_tab_items(cx).iter().enumerate().map(|(i,t)|t.element(i)).collect() },
+            "chatStagedPartCount": self.one_window.chat().map(|chat| chat.with.len()),
+            "ownedChatDelivery": self.owned_chat_delivery(),
             "personalization": self.personal_observation(),
             "personalList": match self.one_window_hosted_view() {
                 Some(super::views::HostedView::Personal(list)) => Some(list.observation()),
                 _ => None,
             },
             "header": self.one_window_drawn_header(),
-            "enter": self.one_window.enter_target(self.one_window_host.now),
-            "enterArmed": self.one_window_enter_arming(),
-            "selected": list.sel,
+            "enter": enter,
+            "enterArmed": armed,
+            "selected": selected,
             "jevRows": (0..list.jev.len())
                 .filter_map(|i| list.jev.get(i))
                 .map(|slot| serde_json::json!({
                     "key": slot.row.as_ref().map(|row| row.key.as_str()),
-                    "title": slot.row.as_ref().map(|row| row.title.as_str()),
+                    "title": slot.displayed_title(),
                     "stale": slot.stale,
                 }))
                 .collect::<Vec<_>>(),
             "jevSettled": list.jev.settled_for(&list.text),
+            "jevRequestCount": self.one_window_host.jev_asked,
+            "jevResponseCount": self.one_window_host.jev_responses,
             "heightPx": self.one_window_fixed_height(),
             "nowMs": now,
             "view": self.one_window.views().top().map(|top| top.name.as_str()),
@@ -1344,8 +1743,37 @@ impl ScriptListApp {
     }
 
     /// What the ↵ button says now.
+    fn one_window_name_is_retired(&self) -> bool {
+        if !self.one_window_owns_list() || self.one_window.in_view() {
+            return false;
+        }
+        let list = self.one_window.list();
+        list.current()
+            .and_then(|i| list.row(&i))
+            .and_then(|r| self.one_window_host.names_drawn.get(&r.key))
+            .and_then(SearchResult::stable_selection_key)
+            .is_some_and(|key| self.one_window_host.retired_keys.contains(&key))
+    }
+
+    fn one_window_visible_enter(&self) -> sk_one_window::EnterTarget {
+        if self.one_window_name_is_retired()
+            || (self.one_window_owns_list()
+                && !self.one_window_view_covers_list()
+                && self.main_menu_selection_cause() == "anchor_removed"
+                && self.painted_main_menu_selected_subject().is_none())
+        {
+            sk_one_window::EnterTarget::new("unavailable", "No longer available")
+        } else {
+            self.one_window.enter_target(self.one_window_host.now)
+        }
+    }
+
+    pub(crate) fn one_window_enter_block_reason(&self) -> Option<&'static str> {
+        self.one_window_visible_enter().block_reason()
+    }
+
     pub(crate) fn one_window_enter_label(&self) -> String {
-        self.one_window.enter_target(self.one_window_host.now).label
+        self.one_window_visible_enter().label
     }
 
     /// Enter pressed now would be ignored; the ↵ button shows its arming fill.
@@ -1384,5 +1812,123 @@ fn jev_row_subtitle(plan: &Plan) -> String {
             Some(missing) => format!("Needs {missing}"),
             None => "Needs more to go on".to_string(),
         }
+    }
+}
+
+/// Spelling, the screen magnifier and reading voices, offered by the words that name them.
+fn local_tool_rows(text: &str) -> Vec<Row> {
+    let lower = text.trim().to_lowercase();
+    let mut rows = Vec::new();
+    if super::local_tools::MAGNIFIER_WORDS.contains(&lower.as_str()) {
+        rows.push(
+            Row::new("quick-tool:screen-zoom", "Screen magnifier · zoom lens")
+                .with_sub("Enlarge part of the screen with macOS Zoom; Option-Command-8 turns it on and off")
+                .with_icon("zoom-in")
+                .with_enter_label("Open Zoom settings"),
+        );
+    }
+    let spell = super::local_tools::spell_words(text);
+    if let Some(words) = spell {
+        rows.push(
+            Row::new(
+                format!("quick-tool:spell:{words}"),
+                format!("Check the spelling of “{words}”"),
+            )
+            .with_sub("Suggestions from the macOS dictionary; nothing is changed or sent")
+            .with_icon("spell-check")
+            .with_enter_label("Check spelling"),
+        );
+    } else if super::local_tools::SPELL_WORDS.contains(&lower.as_str()) {
+        rows.push(
+            Row::new("quick-tool:spell-entry", "Check spelling")
+                .with_sub("Type spell, then the words, or select text first")
+                .with_icon("spell-check")
+                .with_enter_label("Type words"),
+        );
+    }
+    if let Some(filter) = super::local_tools::voice_request(text) {
+        let saved = super::local_tools::saved_voice();
+        if filter.is_empty() {
+            let n = super::local_tools::voices().len();
+            rows.push(
+                Row::new("quick-tool:voice-entry", "Choose a reading voice")
+                    .with_sub(match &saved {
+                        Some(v) => format!("Now {v} · {n} voices installed; nothing plays"),
+                        None => {
+                            format!("{n} voices installed for reading text aloud; nothing plays")
+                        }
+                    })
+                    .with_icon("audio-lines")
+                    .with_enter_label("Choose voice"),
+            );
+        }
+        for v in super::local_tools::matching_voices(&filter)
+            .into_iter()
+            .take(if filter.is_empty() { 3 } else { 6 })
+        {
+            let current = saved.as_deref() == Some(v.name.as_str());
+            rows.push(
+                Row::new(
+                    format!("quick-tool:voice:{}", v.name),
+                    format!("Read with {} · {}", v.name, v.language()),
+                )
+                .with_sub(if current {
+                    "Your reading voice"
+                } else {
+                    "Use this voice when text is read aloud; nothing plays now"
+                })
+                .with_icon("audio-lines")
+                .with_enter_label(if current { "Keep voice" } else { "Use voice" }),
+            );
+        }
+    }
+    rows
+}
+
+impl ScriptListApp {
+    /// Runs a spelling, magnifier or reading-voice row. `Ok(false)` when the row is another kind.
+    fn run_local_tool_row(&mut self, row: &Row, cx: &mut Context<Self>) -> anyhow::Result<bool> {
+        if row.key == "quick-tool:screen-zoom" {
+            super::local_tools::open_zoom_settings()?;
+            self.one_window_notice(
+                crate::line_notice::INFO,
+                "Opened Zoom settings; turn on the zoom lens there",
+                cx,
+            );
+            return Ok(true);
+        }
+        if let Some(words) = row.key.strip_prefix("quick-tool:spell:") {
+            self.one_window_open_local_answer(
+                "Spelling",
+                super::local_tools::spelling_report(words),
+                "Checked with the macOS dictionary; nothing was changed",
+                sk_one_window::form::Source::YourWords,
+                cx,
+            );
+            return Ok(true);
+        }
+        if row.key == "quick-tool:spell-entry" {
+            self.one_window_set_input("spell ".into(), cx);
+            return Ok(true);
+        }
+        if row.key == "quick-tool:voice-entry" {
+            self.one_window_set_input("voice ".into(), cx);
+            return Ok(true);
+        }
+        if let Some(name) = row.key.strip_prefix("quick-tool:voice:") {
+            anyhow::ensure!(
+                super::local_tools::voices().iter().any(|v| v.name == name),
+                "That voice is no longer installed"
+            );
+            super::local_tools::save_voice(name)
+                .map_err(|e| anyhow::anyhow!("Couldn't save the reading voice: {e}"))?;
+            self.one_window_notice(
+                crate::line_notice::INFO,
+                format!("Text is now read aloud with {name}"),
+                cx,
+            );
+            return Ok(true);
+        }
+        Ok(false)
     }
 }

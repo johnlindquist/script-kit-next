@@ -296,6 +296,7 @@ impl ScriptListApp {
             FilterableView::BrowserTabs => match crate::browser_tabs::list_open_tabs() {
                 Ok(tabs) => {
                     self.cached_browser_tabs = tabs;
+                    self.apply_browser_tab_pins();
                     FilterableRoutePlan {
                         next_view: AppView::BrowserTabsView {
                             filter: String::new(),

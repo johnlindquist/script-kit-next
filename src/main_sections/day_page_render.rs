@@ -36,7 +36,7 @@ impl Render for DayPageView {
         // belongs to MainViewMain, so no phantom input lane or input gap is
         // reserved above it.
         let header_height =
-            crate::components::main_view_chrome::main_view_header_metrics(menu_def, None)
+            crate::components::main_view_chrome::main_view_header_metrics(menu_def, Some(menu_def.search.height))
                 .header_height;
         let footer_height = crate::footer_popup::main_window_footer_reservation_height();
         let shelf_count = if !self.writing_only && self.kit_resource_preview.is_none() {
@@ -217,7 +217,7 @@ impl Render for DayPageView {
             )
             .when_some(clipboard_shelf, |parent, shelf| parent.child(shelf));
 
-        let context_zone = app.update(cx, |app, _cx| app.render_main_view_slot_line(menu_def));
+        let (context_zone, band) = app.update(cx, |app, cx| (app.body_context_top(menu_def), app.render_view_band(cx)));
 
         let main = div()
             .flex()
@@ -245,12 +245,12 @@ impl Render for DayPageView {
             .cloned();
         let (header, main) = match switcher {
             Some(dialog) => {
-                self.render_note_switcher_in_place(dialog, context_zone, menu_def, &theme, cx)
+                self.render_note_switcher_in_place(dialog, band, menu_def, &theme, cx)
             }
             None => (
-                crate::components::main_view_chrome::MainViewHeaderChrome::context_only(
+                crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
                     menu_def,
-                    context_zone,
+                    band, context_zone,
                 ),
                 main,
             ),
@@ -380,7 +380,7 @@ impl DayPageView {
             cx,
         );
         (
-            MainViewHeaderChrome::canonical(
+            MainViewHeaderChrome::tabbed(
                 menu_def,
                 context_zone,
                 render_prompt_search_input(theme, menu_def, search),

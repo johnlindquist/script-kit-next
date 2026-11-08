@@ -21,7 +21,7 @@ mod script_context;
 mod scriptlet;
 mod shared;
 
-pub use chat::{ChatModelInfo, ChatPromptInfo};
+pub use chat::{get_chat_composer_actions, ChatComposerFacts, ChatModelInfo, ChatPromptInfo};
 pub use clipboard::{
     get_clipboard_delete_recent_route, ClipboardEntryInfo, RecentWindow, DELETE_RECENT_ACTION_ID,
 };
@@ -50,8 +50,8 @@ pub use chat::{
 pub use clipboard::get_clipboard_history_context_actions;
 pub(crate) use file_path::resolve_file_search_secondary_action_id;
 pub use file_path::{
-    get_file_context_actions, get_file_search_directory_actions, get_path_context_actions,
-    FileSearchDirectoryInfo, FileSearchSortMode,
+    get_file_context_actions, get_file_search_directory_actions, get_file_search_sort_actions,
+    get_path_context_actions, readable_sentences, FileSearchDirectoryInfo, FileSearchSortMode,
 };
 pub(crate) use notes::get_canonical_note_search_actions;
 pub use notes::{

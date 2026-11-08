@@ -830,6 +830,7 @@ pub struct Scrollbar {
     /// capture is active the scrollbar freezes hover/drag/fade phases and
     /// records its real prepaint geometry.
     fidelity_scope: Option<gpui::SharedString>,
+    owned_paint_scope: Option<&'static str>,
 }
 
 impl Scrollbar {
@@ -837,6 +838,13 @@ impl Scrollbar {
     /// prepaint scrollbar geometry (see `fidelity_scope` field).
     pub fn fidelity_scope(mut self, scope: impl Into<gpui::SharedString>) -> Self {
         self.fidelity_scope = Some(scope.into());
+        self
+    }
+
+    /// Expose the visible track and thumb to a hidden owned frame observer.
+    /// Unlike a fidelity scope this never forces visibility or freezes motion.
+    pub fn owned_paint_scope(mut self, scope: &'static str) -> Self {
+        self.owned_paint_scope = Some(scope);
         self
     }
 
@@ -861,6 +869,7 @@ impl Scrollbar {
             use_layout_bounds: false,
             styles: ScrollbarStyles::default(),
             fidelity_scope: None,
+            owned_paint_scope: None,
         }
     }
 
@@ -1712,6 +1721,13 @@ impl Element for Scrollbar {
                     let painted_border = state.border.opacity(visibility_opacity);
                     let painted_thumb_bg = state.thumb_bg.clone().opacity(visibility_opacity);
 
+                    #[cfg(feature = "test-support")]
+                    if let Some(scope) = self.owned_paint_scope.filter(|_| is_visible && visibility_opacity > 0. && window.owned_frame_observation_active()) {
+                        let axis = if is_vertical { "vertical" } else { "horizontal" };
+                        for (part, rect) in [("track", painted_bounds), ("thumb", painted_thumb_bounds)] {
+                            window.record_owned_paint_binding("scrollbar", format!("{scope}:{axis}:{part}"), rect, serde_json::Value::Null);
+                        }
+                    }
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
 
                     let fidelity_axis_scope = self

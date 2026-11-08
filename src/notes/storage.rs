@@ -740,6 +740,8 @@ fn preserve_note_cart_items_for_rebuild(conn: &Connection) -> Result<()> {
         CREATE TEMP TABLE note_cart_items_rebuild_snapshot AS
         SELECT id, note_id, label, payload_json, created_at, updated_at, sort_order
         FROM note_cart_items;
+        DROP TABLE IF EXISTS temp.note_editions_rebuild_snapshot;
+        CREATE TEMP TABLE note_editions_rebuild_snapshot AS SELECT sequence,note_id,title,content,saved_at FROM note_editions;
         "#,
     )
     .context("Failed to preserve note cart items before notes index rebuild")?;
@@ -793,7 +795,10 @@ fn restore_note_cart_items_after_rebuild(conn: &Connection) -> Result<()> {
             [],
         )
         .context("Failed to prune orphaned note cart items after notes index rebuild")?;
-    conn.execute_batch("DROP TABLE IF EXISTS temp.note_cart_items_rebuild_snapshot;")
+    conn.execute_batch("INSERT OR IGNORE INTO note_editions(sequence,note_id,title,content,saved_at)
+        SELECT v.sequence,v.note_id,v.title,v.content,v.saved_at FROM temp.note_editions_rebuild_snapshot v WHERE EXISTS(SELECT 1 FROM notes n WHERE n.id=v.note_id);
+        DROP TABLE temp.note_editions_rebuild_snapshot;
+        DROP TABLE IF EXISTS temp.note_cart_items_rebuild_snapshot;")
         .context("Failed to drop note cart item rebuild snapshot")?;
     debug!(
         restored,
@@ -1425,6 +1430,7 @@ fn reindex_external_note_folder(notes_dir: &Path, folder: &Path) -> Result<()> {
 }
 
 include!("storage_schema.rs");
+include!("storage_notebook.rs");
 
 /// Initialize the notes database
 ///
@@ -1526,14 +1532,76 @@ pub fn save_note(note: &Note) -> Result<()> {
     let substrate = notes_substrate()?;
     let db = get_db()?;
     let mut conn = db.lock().map_err(db_lock_err)?;
+    // Reserve the index write before touching the canonical file. A competing
+    // trash/restore must not invalidate the target between lookup and commit.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .context("Starting note save")?;
+    save_note_in_transaction(&substrate, tx, note)
+}
 
+/// Move or restore exactly one note. An inverse identifies the particular trip to the trash,
+/// not just a note UUID that may have since been restored, edited and trashed again.
+/// Take SQLite's write reservation before reading the source, including across processes.
+fn change_note_trash(
+    id: NoteId,
+    restore: Option<DateTime<Utc>>,
+) -> Result<(String, DateTime<Utc>)> {
+    ensure_notes_db_open()?;
+    let substrate = notes_substrate()?;
+    let db = get_db()?;
+    let mut conn = db.lock().map_err(db_lock_err)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut note = get_note_with_conn(&tx, id)?.context("Note no longer exists")?;
+    anyhow::ensure!(note.deleted_at == restore, "Note trash state changed");
+    let at = match restore {
+        Some(at) => {
+            note.restore();
+            at
+        }
+        None => {
+            let at = Utc::now();
+            note.deleted_at = Some(at);
+            at
+        }
+    };
+    save_note_in_transaction(&substrate, tx, &note)?;
+    Ok((note.title, at))
+}
+
+pub(crate) fn move_note_to_trash(id: NoteId) -> Result<(String, DateTime<Utc>)> {
+    change_note_trash(id, None)
+}
+
+pub(crate) fn undo_note_trash(id: NoteId, at: DateTime<Utc>) -> Result<String> {
+    change_note_trash(id, Some(at)).map(|(title, _)| title)
+}
+
+fn save_note_in_transaction(
+    substrate: &BrainSubstrate,
+    tx: rusqlite::Transaction<'_>,
+    note: &Note,
+) -> Result<()> {
+    save_note_with_title_policy(substrate, tx, note, false)
+}
+
+fn save_note_with_title_policy(
+    substrate: &BrainSubstrate,
+    tx: rusqlite::Transaction<'_>,
+    note: &Note,
+    declared_title: bool,
+) -> Result<()> {
     // A note's title is its `# Heading`, else its file name; the file is named after it.
-    let heading = file_names::heading_title(&note.content);
+    let heading = if declared_title {
+        Some(note.title.clone())
+    } else {
+        file_names::heading_title(&note.content)
+    };
     let mut titled = note.clone();
     if let Some(heading) = &heading {
         titled.title = heading.clone();
     }
-    let (mut slug, is_restoring, previous_title) = resolve_note_save_target(&conn, &titled)?;
+    let (mut slug, is_restoring, previous_title) = resolve_note_save_target(&tx, &titled)?;
     if is_restoring {
         let destination = substrate.paths().note_file(&slug);
         if let Some(raw) = brain_io::read_private_document_if_present(&destination)? {
@@ -1541,31 +1609,28 @@ pub fn save_note(note: &Note) -> Result<()> {
                 .parse_document(&raw)
                 .map_or(true, |(existing, _)| existing.id != note.id);
             if other_note {
-                slug = allocate_note_stem(&substrate, &titled.title)?;
+                slug = allocate_note_stem(substrate, &titled.title)?;
             }
         }
     } else if note.deleted_at.is_none() {
         if let (Some(heading), Some(previous)) = (heading.as_deref(), previous_title.as_deref()) {
-            slug = name_note_file_after_title(&substrate, &slug, previous, heading)?;
+            slug = name_note_file_after_title(substrate, &slug, previous, heading)?;
         }
     }
     if heading.is_none() && previous_title.is_some() {
         titled.title = slug.clone();
     }
     let note = &titled;
+    archive_prior_notebook_edition(&tx, note)?;
     let hash = if note.deleted_at.is_some() {
-        trash_canonical_note_file(&substrate, &slug)?;
+        trash_canonical_note_file(substrate, &slug)?;
         String::new()
     } else {
         if is_restoring {
-            restore_canonical_note_file(&substrate, note.id, &slug)?;
+            restore_canonical_note_file(substrate, note.id, &slug)?;
         }
-        write_canonical_note_file(&substrate, note, &slug)?
+        write_canonical_note_file(substrate, note, &slug)?
     };
-
-    let tx = conn
-        .transaction()
-        .context("Failed to start note save transaction")?;
 
     upsert_note_index_with_conn(&tx, note, &slug, &hash)?;
     tx.commit()
@@ -1942,7 +2007,10 @@ pub(crate) fn resolve_note_ref(target: &str) -> Result<NoteRefResolution> {
 pub fn get_note(id: NoteId) -> Result<Option<Note>> {
     let db = get_db()?;
     let conn = db.lock().map_err(db_lock_err)?;
+    get_note_with_conn(&conn, id)
+}
 
+fn get_note_with_conn(conn: &Connection, id: NoteId) -> Result<Option<Note>> {
     let mut stmt = conn
         .prepare(
             r#"

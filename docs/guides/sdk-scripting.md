@@ -81,6 +81,7 @@ stdin response pipe. Shell/Python topologies cannot claim SDK globals.
 | `await drop(options?)` | Drag-and-drop file zone |
 | `await template(str)` | Fill in a template string |
 | `await fields(defs)` / `await form(html)` | Structured / custom HTML forms |
+| `await select(prompt, choices)` | Mark multiple choices and return their values together |
 | `await path(options?)` | File/folder picker |
 | `await hotkey(prompt?)` | Capture a keyboard shortcut |
 | `await mini(prompt, choices)` | Native compact-choice prompt |
@@ -92,6 +93,16 @@ A `submit:` link in a display returns its string value. Dismissing the display w
 `datetime-local`, `month`, `week`, `search`, `url`, `tel`, and `color` field
 definitions. A supported SDK field type does not imply a native date/color
 picker: specialized controls may use the shared text-input treatment.
+
+In a multi-select prompt, **⌘K → Show only marked choices** lets you review the group before submitting. **Invert marks** selects the previously unmarked choices across the list, excluding disabled choices. Moving the highlight or filtering the list does not change which choices are marked.
+
+In a form, focus a multiline field and open **⌘K → Expand** to give that field more room without changing its text or resizing the window. **Reset form** restores all fields to their starting values without submitting; the eight-second wait leaves time to stop it. If the form is edited during the wait, the edits are kept.
+
+The editor and Scratch Pad wrap prose to the window without adding newlines. **Use Plain Text** changes the syntax mode. Under **⌘K**, show or hide line numbers, replace whole words without changing longer names, or present one nonblank line at a time. In presentation, use the arrows to change cues and Esc to return to the same draft.
+
+In a `div()` document, **⌘A** selects its readable text. To choose a smaller passage, open **⌘K → Select a passage to comment on**, then select text. **Comment on selection** attaches a margin note to those exact characters. Comments live with the open document; they do not edit its HTML or submit a response to the script.
+
+A script-owned `template()` can remember its fields separately from the finished output. Choose **⌘K → Save field values as template defaults**. The next run of that script with the same template starts with those values. **Forget saved template defaults** clears them for future runs, not from the current form. Fields named for passwords, tokens or API keys disable saved defaults. Don’t save secrets in other fields. Unowned prompts cannot load another script’s values.
 
 `arg(...)`, `div(...)`, `editor(...)`, `fields(...)`, `form(...)`, and
 `term(...)` also accept optional prompt-scoped `Action[]` definitions where

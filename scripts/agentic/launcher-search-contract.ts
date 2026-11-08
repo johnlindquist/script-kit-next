@@ -42,6 +42,7 @@ export const SEARCH_CASES: readonly SearchCase[] = [
   entry("keyboard-anchor-arrival", "gpui-keyboard", ["tabs"], "visible", "tab-domain-hoist", "explicit-anchor", "preserve", ["down-up-dispatched", "late-arrival-visible", "anchor-preserved", "ordinal-preserved", "filter-local-focus"]),
   entry("semantic-anchor-current-first", "semantic", ["tabs"], "visible", "tab-domain-hoist", "explicit-anchor", "preserve", ["same-index-deliberate-intent", "owner-revision-advanced", "anchor-preserved"]),
   entry("click-anchor-arrival", "gpui-pointer", ["tabs"], "visible", "tab-domain-hoist", "explicit-anchor", "preserve", ["unselected-row-click", "anchor-preserved", "filter-local-focus"]),
+  entry("stationary-point-replacement", "gpui-pointer", ["tabs"], "visible", "replacement", "explicit-anchor", "preserve", ["stationary-withdrawal-is-inert", "fresh-pointer-can-choose"]),
   entry("pointer-down-publication-up", "gpui-pointer", ["tabs"], "visible", "tab-domain-hoist", "explicit-anchor", "preserve", ["gesture-subject-preserved-or-refused", "no-rebound-activation"]),
   entry("publisher-orders", "setInput", SEARCH_PROVIDERS, "completion-time", "all-providers", "both", "preserve", ["every-intermediate-intent", "final-candidates-equal", "all-provider-timings", "same-turn-completion"]),
   entry("passive-budget", "semantic", ["tabs", "history", "notes", "todos", "clipboard", "dictation", "conversations", "scripts", "apps"], "visible", "passive-budget", "both", "preserve", ["source-budget-deterministic", "cap-removal-explicit"]),
@@ -59,6 +60,7 @@ export const SEARCH_CASES: readonly SearchCase[] = [
   entry("metadata-same-identity", "semantic", ["tabs"], "visible", "metadata", "explicit-anchor", "preserve", ["content-revision-advanced", "new-content-painted", "anchor-preserved"]),
   entry("same-count-replacement", "semantic", ["tabs", "notes"], "visible", "replacement", "explicit-anchor", "preserve", ["real-list-replacement", "row-preview-footer-agree"]),
   entry("eligibility-calculator", "gpui-keyboard", ["scripts", "validation"], "visible", "eligibility", "both", "leading", ["headers-inert", "reserved-slots-inert", "calculator-subject", "navigation-count-preflight-paint-submit-agree"]),
+  entry("spine-file-handoff", "setInput", ["spine"], "scope-bound", "all-providers", "none", "leading", ["spine-file-handoff-keeps-its-place"]),
   entry("source-unarmed-down", "gpui-keyboard", ["spine"], "scope-bound", "empty", "none", "leading", ["empty-source-unarmed", "first-down-chooses-first"]),
   entry("scroll-pending-refresh", "gpui-scroll", ["tabs"], "visible", "deep-list", "both", "user-controlled", ["wheel-and-scrollbar", "viewport-anchor-preserved", "no-hover-or-selection-change"]),
   entry("late-reveal-retired", "gpui-scroll", ["tabs"], "visible", "deep-list", "explicit-anchor", "user-controlled", ["old-reveal-cannot-scroll-new-query", "old-reveal-cannot-undo-wheel"]),
@@ -157,6 +159,16 @@ export function searchInventoryIssues(cases: readonly SearchCase[], schedules: r
   const suppliedSchedules = new Set(schedules.map(s => s.id));
   for (const schedule of generateSearchSchedules()) if (!suppliedSchedules.has(schedule.id)) issues.push(`missing-schedule:${schedule.id}`);
   for (const c of cases) {
+    // Bun executes TypeScript without type checking. Reject invalid declared
+    // policies before treating a generated inventory as proof of coverage.
+    const modes = {
+      inputRoute: ["gpui-text", "gpui-keyboard", "gpui-pointer", "gpui-scroll", "semantic", "setInput", "owned-lifecycle"],
+      publicationPolicy: ["visible", "cache-only", "completion-time", "scope-bound"],
+      selectionIntent: ["automatic-top", "explicit-anchor", "none", "both"],
+      viewportIntent: ["leading", "preserve", "user-controlled"],
+    };
+    for (const field of Object.keys(modes) as (keyof typeof modes)[])
+      if (!modes[field].includes(c[field])) issues.push(`invalid-${field}:${c.id}`);
     if (!c.assertions.length || !c.evidence.length || !c.providers.length || !schedules.some(s => s.caseId === c.id)) issues.push(`uncovered-case:${c.id}`);
     if (Object.values(c.bounds).some(n => !Number.isSafeInteger(n) || n <= 0) || c.bounds.requests > 4096 || c.bounds.frames > 2048) issues.push(`invalid-bounds:${c.id}`);
   }

@@ -21,11 +21,17 @@ pub struct ViewFrame {
 #[derive(Clone, Debug, Default)]
 pub struct ViewStack {
     frames: Vec<ViewFrame>,
+    revision: u64,
 }
 
 impl ViewStack {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+
+    /// Invalidates a tab pick across two presentations of the same hosted view.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn depth(&self) -> usize {
@@ -52,11 +58,13 @@ impl ViewStack {
     }
 
     pub fn open(&mut self, frame: ViewFrame) {
+        self.revision += 1;
         self.frames.push(frame);
     }
 
     /// Replaces the top view; the words to restore stay the original ones.
     pub fn replace(&mut self, mut frame: ViewFrame) {
+        self.revision += 1;
         if let Some(old) = self.frames.pop() {
             frame.saved_text = old.saved_text;
         }
@@ -65,11 +73,14 @@ impl ViewStack {
 
     /// Back one step. Returns the popped frame.
     pub fn back(&mut self) -> Option<ViewFrame> {
-        self.frames.pop()
+        let popped = self.frames.pop();
+        self.revision += u64::from(popped.is_some());
+        popped
     }
 
     /// Back to the list.
     pub fn home(&mut self) -> Vec<ViewFrame> {
+        self.revision += u64::from(!self.frames.is_empty());
         std::mem::take(&mut self.frames)
     }
 

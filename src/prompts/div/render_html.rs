@@ -203,6 +203,36 @@ fn render_element(element: &HtmlElement, ctx: RenderContext) -> Div {
 
         HtmlElement::HorizontalRule => div().w_full().h(px(1.0)).my(px(12.0)).bg(rgb(ctx.hr_color)),
 
+        HtmlElement::Progress { value, max } => {
+            let fraction = (value / max).clamp(0.0, 1.0);
+            div()
+                .w_full()
+                .my(px(8.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(8.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(ctx.hr_color))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(fraction))
+                                .rounded(px(4.0))
+                                .bg(rgb(ctx.accent_color)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(ctx.text_tertiary))
+                        .child(format!("{}%", (fraction * 100.0).round())),
+                )
+        }
+
         HtmlElement::Link { href, children } => {
             let style = DivInlineStyle {
                 link_href: Some(href.clone()),

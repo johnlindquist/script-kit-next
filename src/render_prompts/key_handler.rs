@@ -127,9 +127,9 @@ pub(crate) fn handle_prompt_key_preamble_default(
         |app, window, cx| {
             logging::log(
                 "KEY",
-                &format!("Cmd+K in {prompt_label} - calling toggle_arg_actions"),
+                &format!("Cmd+K in {prompt_label} - staging prompt actions"),
             );
-            app.toggle_arg_actions(cx, window);
+            app.dispatch_actions_toggle_for_current_view(window, cx, "prompt_key");
         },
         |app, action_id, cx| {
             app.trigger_action_by_name(action_id, cx);

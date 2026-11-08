@@ -203,10 +203,10 @@ impl ScriptListApp {
     /// Reset all state and return to the script list view.
     /// This clears all prompt state and resizes the window appropriately.
     pub(crate) fn reset_to_script_list(&mut self, cx: &mut Context<Self>) {
-        self.reset_to_script_list_impl(cx);
+        self.reset_to_script_list_impl(MainWindowMode::Mini, cx);
     }
 
-    fn reset_to_script_list_impl(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset_to_script_list_impl(&mut self, mode: MainWindowMode, cx: &mut Context<Self>) {
         self.reset_main_list_boundary_affordance(
             crate::scrolling::boundary_affordance::SettleReason::Reset,
         );
@@ -317,7 +317,7 @@ impl ScriptListApp {
         self.editor_escape_armed_at = None;
         self.transition_current_view_and_rekey_main_automation_surface(AppView::ScriptList);
         self.reset_main_menu_selection_intent();
-        self.set_main_window_mode_state_only(MainWindowMode::Mini, cx, "reset_to_script_list");
+        self.set_main_window_mode_state_only(mode, cx, "reset_to_script_list");
         // A full reset lands on the launcher root, so there is nowhere left to
         // "go back" to. A stale `opened_from_main_menu` here makes the next
         // Escape on an empty ScriptList run a no-op go_back_or_close (visible
@@ -326,6 +326,7 @@ impl ScriptListApp {
         // portals, mini→full Main Window, vault filter) all set it back to
         // `true` after their own view setup, never through this reset.
         self.opened_from_main_menu = false;
+        self.one_window_host.return_mode = None;
 
         // A force-reset bypasses the portal close paths; drop any
         // ScriptList-hosted spine file portal so `is_in_attachment_portal`

@@ -276,6 +276,7 @@ fn actions_dialog_host_label(host: &ActionsDialogHost) -> &'static str {
         ActionsDialogHost::TemplatePrompt => "TemplatePrompt",
         ActionsDialogHost::TermPrompt => "TermPrompt",
         ActionsDialogHost::FormPrompt => "FormPrompt",
+        ActionsDialogHost::SelectPrompt => "SelectPrompt",
         ActionsDialogHost::WebcamPrompt => "WebcamPrompt",
         ActionsDialogHost::AppLauncher => "AppLauncher",
         ActionsDialogHost::BuiltinList => "BuiltinList",
@@ -413,6 +414,26 @@ impl ScriptListApp {
             return self.one_window_owns_list() && self.one_window_stage(cx);
         }
 
+        if let AppView::NotesBrowseView {search}=&self.current_view {
+            if !search.destination.offers_notebook_tools() {return false;}
+            let (title,actions)=Self::notebook_actions(search);return self.one_window_toggle_prompt_actions(ActionsDialogHost::BuiltinList,title,actions,window,cx);
+        }
+        if matches!(
+            &self.current_view,
+            AppView::InstalledKitsView { .. }
+                | AppView::BrowseKitsView { .. }
+                | AppView::ScriptTemplateCatalogView { .. }
+                | AppView::WindowSwitcherView { .. }
+                | AppView::BrowserTabsView { .. }
+                | AppView::CurrentAppCommandsView { .. }
+        ) {
+            if let Some(toggled) = self.toggle_builtin_list_actions(window, cx) {
+                return toggled;
+            }
+        }
+        if matches!(&self.current_view, AppView::AppLauncherView { .. }) {
+            return self.toggle_catalog_app_actions(window, cx);
+        }
         if matches!(&self.current_view, AppView::FileSearchView { .. }) {
             let selected = self.selected_file_search_result_owned();
             if let Some((display_index, _)) = &selected {
@@ -427,6 +448,71 @@ impl ScriptListApp {
         if matches!(&self.current_view, AppView::ArgPrompt { .. }) {
             self.toggle_arg_actions(cx, window);
             return true;
+        }
+
+        if let AppView::DivPrompt { entity, .. } = &self.current_view {
+            let rows = entity
+                .read(cx)
+                .review_actions(entity.entity_id().as_u64(), cx);
+            return self.one_window_toggle_prompt_actions(
+                ActionsDialogHost::DivPrompt,
+                "Document".into(),
+                rows,
+                window,
+                cx,
+            );
+        }
+        if let AppView::TemplatePrompt { entity, .. } = &self.current_view {
+            let actions = entity
+                .read(cx)
+                .defaults_actions(entity.entity_id().as_u64());
+            if !actions.is_empty() || self.has_nonempty_sdk_actions() {
+                return self.one_window_toggle_prompt_actions(
+                    ActionsDialogHost::TemplatePrompt,
+                    "Template".into(),
+                    actions,
+                    window,
+                    cx,
+                );
+            }
+            self.toggle_actions(cx, window);
+            return true;
+        }
+        if let AppView::EditorPrompt { entity, .. } | AppView::ScratchPadView { entity, .. } =
+            &self.current_view
+        {
+            let actions = entity.read(cx).editor_actions(entity.entity_id().as_u64());
+            return self.one_window_toggle_prompt_actions(
+                ActionsDialogHost::EditorPrompt,
+                "Editor".into(),
+                actions,
+                window,
+                cx,
+            );
+        }
+        if let AppView::FormPrompt { entity, .. } = &self.current_view {
+            let actions = entity
+                .read(cx)
+                .context_actions(entity.entity_id().as_u64(), cx);
+            return self.one_window_toggle_prompt_actions(
+                ActionsDialogHost::FormPrompt,
+                "Form".into(),
+                actions,
+                window,
+                cx,
+            );
+        }
+        if let AppView::SelectPrompt { entity, .. } = &self.current_view {
+            let (title, actions) = entity
+                .read(cx)
+                .marked_group_actions(entity.entity_id().as_u64());
+            return self.one_window_toggle_prompt_actions(
+                ActionsDialogHost::SelectPrompt,
+                title,
+                actions,
+                window,
+                cx,
+            );
         }
 
         if matches!(&self.current_view, AppView::ChatPrompt { .. }) {
@@ -450,10 +536,7 @@ impl ScriptListApp {
             return true;
         }
 
-        if matches!(&self.current_view, AppView::TemplatePrompt { .. }) {
-            self.toggle_actions(cx, window);
-            return true;
-        }
+
 
         if matches!(&self.current_view, AppView::ClipboardHistoryView { .. }) {
             if let Some(entry) = self.selected_clipboard_entry() {
@@ -947,7 +1030,7 @@ impl ScriptListApp {
     }
 
     /// What ⌘K on an arg prompt acts on: the highlighted choice, else what's typed.
-    fn arg_prompt_staged_subject_title(&self) -> Option<String> {
+    pub(crate) fn arg_prompt_staged_subject_title(&self) -> Option<String> {
         if !matches!(self.current_view, AppView::ArgPrompt { .. }) {
             return self.script_prompt_staged_subject_title();
         }
@@ -1076,9 +1159,17 @@ impl ScriptListApp {
             self.close_actions_popup(ActionsDialogHost::ChatPrompt, window, cx);
         } else {
             // Get chat info from current ChatPrompt entity
-            let (chat_info, chat_command_bindings) =
+            let selection = self.gpui_input_state.read(cx).selected_range();
+            let selection = (!selection.is_empty()).then_some(selection);
+            let (chat_info, chat_command_bindings, composer_actions) =
                 if let AppView::ChatPrompt { entity, .. } = &self.current_view {
+                    entity.update(cx, |chat, _| chat.remember_action_selection(selection.clone()));
                     let chat = entity.read(cx);
+                    let composer_actions = if chat.host_mode().composes_in_main_input() {
+                        crate::actions::get_chat_composer_actions(&chat.composer_facts(selection))
+                    } else {
+                        Vec::new()
+                    };
                     (
                         ChatPromptInfo {
                             current_model: chat.model.clone(),
@@ -1098,6 +1189,7 @@ impl ScriptListApp {
                                 .any(|m| m.position == crate::protocol::ChatMessagePosition::Left),
                         },
                         chat.conversation_command_bindings(),
+                        composer_actions,
                     )
                 } else {
                     logging::log(
@@ -1111,11 +1203,12 @@ impl ScriptListApp {
             let is_mini = matches!(self.main_window_mode, MainWindowMode::Mini);
             let dialog = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
-                let mut dialog = ActionsDialog::with_chat_commands(
+                let mut dialog = ActionsDialog::with_chat_commands_and_composer(
                     focus_handle,
                     std::sync::Arc::new(|_action_id| {}), // Callback handled via main app
                     &chat_info,
                     chat_command_bindings,
+                    composer_actions,
                     theme_arc,
                 );
 

@@ -233,8 +233,8 @@ mod render_section_header_source_tests {
     }
 
     #[test]
-    fn section_header_presentation_preserves_semantics_and_transforms_display_only() {
-        let authored = "Straße · résumé";
+    fn section_headers_keep_authored_case_in_every_list_family() {
+        let authored = "Jev · SDKs in der Straße";
         let launcher = resolve_section_header_presentation(
             authored,
             Some("star"),
@@ -242,7 +242,7 @@ mod render_section_header_source_tests {
             SectionPresentationFamily::Launcher,
         );
         assert_eq!(launcher.semantic_label.as_ref(), authored);
-        assert_eq!(launcher.display_label.as_ref(), "STRASSE · RÉSUMÉ");
+        assert_eq!(launcher.display_label.as_ref(), authored);
         assert_eq!(launcher.label_tier, SectionTextTier::Strong);
         assert_eq!(launcher.count_tier, SectionTextTier::Quiet);
         assert_eq!(launcher.icon_tier, SectionTextTier::Muted);

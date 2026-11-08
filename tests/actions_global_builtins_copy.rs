@@ -56,7 +56,7 @@ fn builtin_deeplink_copy_and_preference_plan_copy_stay_explicit() {
         "\"Delete Keyboard Shortcut\"",
         "\"Remove the keyboard shortcut from this item\"",
         "\"Add Alias\"",
-        "\"Set an alias trigger for this item (type alias + space to run)\"",
+        "\"Set an alias for this item (type it and press Return to run)\"",
         "\"Edit Alias\"",
         "\"Change the alias trigger for this item\"",
         "\"Delete Alias\"",

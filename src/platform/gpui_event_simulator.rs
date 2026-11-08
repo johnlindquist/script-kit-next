@@ -357,6 +357,13 @@ impl DispatchCompletion {
 }
 
 impl GpuiEventDispatchTicket {
+    /// The synchronous owned evaluator pumps the real foreground queue while
+    /// waiting. Dropping an unfinished ticket still cancels its pending event.
+    #[cfg(all(feature = "owned-ui-evaluation", target_os = "macos"))]
+    pub(crate) fn try_completed(&self) -> Option<GpuiEventDispatchResult> {
+        self.receiver.try_recv().ok()
+    }
+
     async fn completed(self) -> GpuiEventDispatchResult {
         match self.receiver.recv().await {
             Ok(result) => result,

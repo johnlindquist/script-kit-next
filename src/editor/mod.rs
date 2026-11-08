@@ -9,6 +9,8 @@
 //! - LSP hooks for diagnostics/completion
 //! - Template/snippet support with tabstop navigation
 
+mod presentation;
+
 // --- merged from part_000.rs ---
 use crate::config::Config;
 use crate::logging;
@@ -129,9 +131,9 @@ pub struct EditorPrompt {
     // Template/snippet state for tabstop navigation
     snippet_state: Option<SnippetState>,
 
-    // Language for syntax highlighting
-    #[allow(dead_code)]
+    // Active syntax mode and independent presentation settings.
     language: String,
+    presentation: presentation::Presentation,
 
     // GPUI
     focus_handle: FocusHandle,
@@ -171,6 +173,9 @@ impl EditorPrompt {
 
     pub fn set_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_initialized(window, cx);
+        if self.presentation.cues.take().is_some() {
+            self.needs_focus = true;
+        }
         if let Some(state) = &self.editor_state {
             state.update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -232,6 +237,7 @@ impl EditorPrompt {
                 language: language.clone(),
             }),
             snippet_state: None,
+            presentation: presentation::Presentation::new(&language),
             language,
             focus_handle,
             on_submit,
@@ -332,6 +338,7 @@ impl EditorPrompt {
                 language: language.clone(),
             }),
             snippet_state,
+            presentation: presentation::Presentation::new(&language),
             language,
             focus_handle,
             on_submit,
@@ -376,7 +383,9 @@ impl EditorPrompt {
                 .language(pending.language.clone()) // Sets up syntax highlighting
                 .searchable(true) // Enable Cmd+F find/replace
                 .line_number(false) // No line numbers - cleaner UI
-                .soft_wrap(false) // Code should not wrap by default
+                .soft_wrap(self.presentation.wrap) // Prose wraps visually; code keeps its original geometry.
+                .smart_indent(!presentation::plain(&self.language))
+                .auto_close(!presentation::plain(&self.language))
                 .folding(false) // gpui-kit folds by default; keep the fork's gutter-free look
                 .default_value(pending.content)
                 .tab_navigation(in_snippet) // Propagate Tab when in snippet mode
@@ -872,6 +881,9 @@ impl EditorPrompt {
 
     /// Submit the current content
     pub fn submit(&self, cx: &Context<Self>) {
+        if self.cue().is_some() {
+            return;
+        }
         let content = self.content(cx);
         logging::log("EDITOR", &format!("Submit id={}", self.id));
         (self.on_submit)(self.id.clone(), Some(content));
@@ -1027,7 +1039,12 @@ impl EditorPrompt {
 
 // --- merged from part_002.rs ---
 impl Focusable for EditorPrompt {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        if self.cue().is_none() {
+            if let Some(state) = &self.editor_state {
+                return state.read(cx).focus_handle(cx);
+            }
+        }
         self.focus_handle.clone()
     }
 }
@@ -1035,6 +1052,10 @@ impl Render for EditorPrompt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Ensure InputState is initialized on first render
         self.ensure_initialized(window, cx);
+
+        if let Some(cue) = self.cue_view(cx) {
+            return cue;
+        }
 
         // Handle deferred focus - focus the editor's InputState after initialization
         if self.needs_focus {
@@ -1225,13 +1246,14 @@ impl Render for EditorPrompt {
             .text_size(px(font_size)) // Apply configured font size
             .on_key_down(handle_key)
             .on_action(handle_indent)
-            .on_action(handle_outdent);
+            .on_action(handle_outdent)
+            .child(self.presentation_header(cx));
 
         // Add the editor content if initialized
         if let Some(ref editor_state) = self.editor_state {
             container = container.child(
                 div()
-                    .size_full() // Fill the entire container
+                    .flex_1().min_h(px(0.)).w_full() // Leave room for the language control.
                     .overflow_hidden()
                     .text_size(px(font_size)) // Apply font size to inner container for inheritance
                     .font_family(mono_font.clone()) // Also apply mono font
@@ -1277,7 +1299,7 @@ impl Render for EditorPrompt {
             container = container.child(popup_element);
         }
 
-        container
+        container.into_any_element()
     }
 }
 #[cfg(test)]

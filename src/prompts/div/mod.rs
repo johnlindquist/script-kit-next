@@ -24,6 +24,7 @@ mod inline;
 mod prompt;
 mod render;
 mod render_html;
+mod review;
 mod tailwind;
 #[cfg(test)]
 mod tests;

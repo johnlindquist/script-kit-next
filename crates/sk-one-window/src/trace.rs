@@ -649,7 +649,7 @@ pub fn events_of(line: EvLine, turn_run: Option<&Row>, win: &OneWindow) -> Vec<E
             match (pinned && text.trim().is_empty(), win.staged().is_some()) {
                 (true, true) => vec![Event::Actions(rows)],
                 (true, false) => vec![Event::Suggested(rows)],
-                (false, _) => vec![Event::Names(rows)],
+                (false, _) => vec![Event::names(&text, rows)],
             }
         }
         Ev::Jev { text, rows, down } => {

@@ -105,11 +105,9 @@ fn notes_browse_footer_buttons(
         } else {
             "Back"
         };
-    vec![
-        FooterButtonConfig::new(FooterAction::Run, "↵", destination.primary_verb())
-            .enabled(enabled && has_selection),
-        FooterButtonConfig::new(FooterAction::Close, "Esc", close_label).enabled(enabled),
-    ]
+    let mut buttons=vec![FooterButtonConfig::new(FooterAction::Run, "↵", destination.primary_verb()).enabled(enabled && has_selection)];
+    if destination.offers_notebook_tools() {buttons.push(FooterButtonConfig::new(FooterAction::Actions,"⌘K","Actions").enabled(enabled));}
+    buttons.push(FooterButtonConfig::new(FooterAction::Close, "Esc", close_label).enabled(enabled));buttons
 }
 
 pub(crate) fn flow_session_footer_buttons(
@@ -204,6 +202,7 @@ pub(crate) fn main_window_result_action_label(
     frontmost_app_name: Option<&str>,
 ) -> String {
     match result {
+        crate::scripts::SearchResult::App(am) => format!("Open {}", am.app.name),
         crate::scripts::SearchResult::Scriptlet(sm)
             if matches!(sm.scriptlet.tool.as_str(), "paste" | "snippet") =>
         {

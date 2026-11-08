@@ -72,12 +72,36 @@ pub(crate) fn selection_source(subject: Subject, text: &str) -> TabSource {
                 "Add to note",
             ),
             action("show", "Read the full selection", "text-cursor", "Read"),
+            action("copy", "Copy the selection", "copy", "Copy"),
+            action("keep", "Keep this selection for later", "pin", "Keep"),
             action(
                 "handoff",
                 "Share selection with a named agent…",
                 "send",
                 "Choose agent",
             ),
+        ],
+    }
+}
+/// The same text, kept as its own tab across later openings until let go.
+pub(crate) fn kept_source(subject: Subject, text: &str) -> TabSource {
+    TabSource {
+        subject,
+        body: text.into(),
+        label: "Kept selection".into(),
+        icon: "pin".into(),
+        age_ms: 0,
+        rows: vec![
+            action("ask", "Ask about the kept selection", "sparkles", "Ask"),
+            action(
+                "note",
+                "Add it to today’s note",
+                "notebook-pen",
+                "Add to note",
+            ),
+            action("show", "Read the kept selection", "text-cursor", "Read"),
+            action("copy", "Copy the kept selection", "copy", "Copy"),
+            action("unkeep", "Stop keeping it", "pin-off", "Let go"),
         ],
     }
 }
@@ -130,7 +154,8 @@ fn copied_url(text: &str) -> Option<url::Url> {
 }
 impl ScriptListApp {
     pub(crate) fn has_launcher_tabs(&self) -> bool {
-        self.one_window.tabs_visible()
+        !self.cursor_dictation_pending()
+            && self.one_window.tabs_visible()
             && self.one_window_owns_list()
             && !self.show_info_panel
             && !self.one_window.subject_pages().is_empty()
@@ -143,7 +168,7 @@ impl ScriptListApp {
             self.one_window_republish("subject_tabs", cx);
         }
         if taken && pick {
-            self.one_window_show_selection(cx);
+            self.one_window_show_selection(crate::MainMenuSelectionOrigin::QueryReset, cx);
         }
         taken
     }
@@ -152,11 +177,14 @@ impl ScriptListApp {
             return Vec::new();
         }
         let selected = self.one_window.subject_page().map(|p| p.id);
+        // Typed words that leave the subject out show it as not going with them.
+        let left_out = self.one_window.subject_left_out();
         self.one_window
             .subject_pages()
             .into_iter()
             .map(|p| {
-                let active = selected.as_ref() == Some(&p.id);
+                let current = selected.as_ref() == Some(&p.id);
+                let active = current && !left_out;
                 let hint = if !self.filter_text.is_empty() {
                     None
                 } else if active {
@@ -168,18 +196,29 @@ impl ScriptListApp {
                         _ => None,
                     }
                 };
+                let detail = if active
+                    || !matches!(
+                        p.source.subject.kind,
+                        SubjectKind::Selection | SubjectKind::Clipboard
+                    ) {
+                    p.panel_title()
+                } else {
+                    String::new()
+                };
                 crate::components::subject_tab_bar::TabItem {
                     active,
                     hint,
                     fresh: self.one_window.tab_fresh(&p),
-                    age: if p.source.subject.kind == SubjectKind::Thing {
+                    age: if current && left_out {
+                        "Left out".to_string()
+                    } else if p.source.subject.kind == SubjectKind::Thing {
                         String::new()
                     } else {
                         p.age_label(self.one_window_clock())
                     },
                     id: p.id,
                     label: p.source.label.clone(),
-                    detail: p.source.subject.title.clone(),
+                    detail,
                     icon: p.source.icon.clone(),
                 }
             })
@@ -198,7 +237,8 @@ impl ScriptListApp {
             && self.one_window.subject_page().is_some_and(|p| p.id == id)
             && self.one_window_key(Key::Space, cx).taken()
     }
-    pub(crate) fn render_subject_bar(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_subject_bar(&mut self, cx: &Context<Self>) -> gpui::AnyElement {
+        self.one_window.displayed_home_tabs();
         let app = cx.entity().downgrade();
         let items = self.tab_items();
         let cycle = items.len() > 1 && self.filter_text.is_empty();
@@ -222,6 +262,10 @@ impl ScriptListApp {
         )
     }
     pub(crate) fn cycle_launcher_tab(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        // Shift-Tab with words typed leaves the selected or copied text out of them.
+        if back && !self.filter_text.trim().is_empty() && self.has_launcher_tabs() {
+            return self.one_window_key(Key::BackTab, cx).taken();
+        }
         self.filter_text.is_empty()
             && self.has_launcher_tabs()
             && self
@@ -237,6 +281,7 @@ impl ScriptListApp {
         cx: &mut Context<Self>,
     ) {
         self.reload_personal_rules(cx);
+        self.spawn_permission_setup_refresh(cx);
         let window = window.or_else(|| {
             Some(TabSource {
                 subject: Subject {
@@ -281,11 +326,37 @@ impl ScriptListApp {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let page = page.ok_or_else(|| anyhow::anyhow!("That subject is no longer available"))?;
+        self.run_captured_subject_action(&page, row, cx)
+    }
+
+    pub(super) fn run_captured_subject_action(
+        &mut self,
+        page: &SubjectPage,
+        row: &Row,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let id = row
             .key
             .strip_prefix(&format!("subject/{}/", page.id))
             .ok_or_else(|| anyhow::anyhow!("That subject changed"))?;
         let source = &page.source;
+        if let Some(tool) = sk_one_window::quick_text::Tool::from_key(id) {
+            let value = match super::text_tools::result(tool, &source.body) {
+                Ok(v) => v,
+                Err(reason) => {
+                    self.one_window_notice(crate::line_notice::INFO, reason, cx);
+                    return Ok(());
+                }
+            };
+            self.one_window_open_local_answer(
+                tool.title(),
+                value,
+                tool.detail(),
+                sk_one_window::form::Source::Staged(source.subject.kind),
+                cx,
+            );
+            return Ok(());
+        }
         match id {
             "today" => self.open_note_in_editor_soon(
                 crate::notes::NoteTarget::Today,
@@ -308,15 +379,17 @@ impl ScriptListApp {
                     cx,
                 );
             }
-            "ask" | "ask-words" => {
+            "ask" | "ask-words" | "ask-question" => {
                 let part = crate::ai::message_parts::AiContextPart::TextBlock {
                     label: source.subject.title.clone(),
                     source: source.label.clone(),
                     text: source.body.to_string(),
                     mime_type: None,
                 };
-                let entry = if id == "ask-words" {
-                    ChatEntry::seeded(self.filter_text.clone())
+                // The typed instruction is the first turn, sent with the subject: Enter on
+                // “Translate to French · Selected text” translates it.
+                let entry = if id == "ask-words" || id == "ask-question" {
+                    ChatEntry::sending(self.filter_text.trim().to_string())
                 } else if row.title == "Explain this error" {
                     ChatEntry::seeded("Explain this error")
                 } else {
@@ -328,6 +401,66 @@ impl ScriptListApp {
                 self.choose_handoff_recipient(source.body.to_string(), cx)
             }
             "note" => self.one_window_open_note(source.body.to_string(), cx),
+            "copy" => {
+                let text = source.body.to_string();
+                let receipt = crate::runtime_policy::route_text_copy(
+                    crate::runtime_policy::owned_evaluation(),
+                    &text,
+                    |s| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(s.to_owned()));
+                        Ok(())
+                    },
+                )
+                .map_err(|_| anyhow::anyhow!("Couldn't copy the selection"))?;
+                let label = format!("Copied the {}", source.label.to_lowercase());
+                self.one_window_notice(crate::line_notice::INFO, receipt.feedback(label), cx);
+            }
+            "keep" => {
+                let kept = kept_source(source.subject.clone(), &source.body);
+                self.change_subjects(TabsEvent::Keep(kept), cx);
+                self.one_window_notice(
+                    crate::line_notice::INFO,
+                    "Kept the selection as a tab until you let it go",
+                    cx,
+                );
+            }
+            "unkeep" => {
+                self.change_subjects(TabsEvent::Unkeep, cx);
+                self.one_window_notice(
+                    crate::line_notice::INFO,
+                    "Let go of the kept selection",
+                    cx,
+                );
+            }
+            "sort-lines" | "unique-lines" => {
+                use sk_one_window::quick_lines::LineAction;
+                let action = if id == "sort-lines" {
+                    LineAction::Sort
+                } else {
+                    LineAction::Unique
+                };
+                self.one_window_open_local_answer(
+                    action.title(),
+                    action.apply(&source.body),
+                    action.hint(),
+                    sk_one_window::form::Source::Staged(source.subject.kind),
+                    cx,
+                );
+            }
+            "word-count" => self.one_window_open_local_answer(
+                "Word count",
+                sk_one_window::quick_tools::word_count_label(&source.body),
+                "Counted locally, without sending your text",
+                sk_one_window::form::Source::Staged(source.subject.kind),
+                cx,
+            ),
+            "title-case" => self.one_window_open_local_answer(
+                "Title case",
+                sk_one_window::quick_tools::title_case(&source.body),
+                "Each word capitalized; your original text is unchanged",
+                sk_one_window::form::Source::Staged(source.subject.kind),
+                cx,
+            ),
             "show" => {
                 use sk_one_window::{
                     answer::{Answer, Fact},
@@ -362,6 +495,7 @@ impl ScriptListApp {
                     })
                     .ok_or_else(|| anyhow::anyhow!("Unknown window arrangement"))?;
                 let target = self.target_for_window_subject(&source.subject);
+                anyhow::ensure!(target.is_some(), "intent_window_target_unavailable");
                 let app = source.label.clone();
                 if !crate::platform::accessibility::permissions::has_accessibility_permission() {
                     self.ask_for_accessibility(

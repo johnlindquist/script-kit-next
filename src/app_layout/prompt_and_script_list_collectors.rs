@@ -61,7 +61,7 @@ impl ScriptListApp {
                     .clone()
                     .unwrap_or_else(|| "Message".to_string()),
                 Some(Self::preview_value(chat_prompt.input.text(), 240)),
-                true,
+                chat_prompt.composer().transcript_focus.is_none(),
                 Some(1),
             ),
         );
@@ -104,6 +104,11 @@ impl ScriptListApp {
             );
         }
 
+        for element in Self::chat_composer_elements(chat_prompt) {
+            Self::push_limited_element(&mut elements, limit, element);
+        }
+        let turns = crate::prompts::chat_message_turns(&chat_prompt.messages);
+        let focused_turn = chat_prompt.composer().transcript_focus;
         for (index, message) in chat_prompt.messages.iter().enumerate() {
             if elements.len() >= limit {
                 break;
@@ -127,6 +132,9 @@ impl ScriptListApp {
                 index + 1 == chat_prompt.messages.len(),
                 protocol::ElementContentKind::UserContent,
             );
+            if focused_turn.is_some() && turns.get(index).copied() == focused_turn {
+                message_element.focused = Some(true);
+            }
             if let Some(message_id) = message.id.as_deref() {
                 if let Some(sk_protocol::ai_reliability::AiOutcome::Cancelled { kind, .. }) =
                     chat_prompt.terminal_outcome_for_message(message_id)
@@ -186,6 +194,60 @@ impl ScriptListApp {
         }
 
         (elements, total_count)
+    }
+
+    /// The draft's extras as automation sees them: the same state the composer draws.
+    fn chat_composer_elements(chat: &prompts::ChatPrompt) -> Vec<protocol::ElementInfo> {
+        let c = chat.composer();
+        let panel = |id: String, text: String, value: Option<String>, role: &str| protocol::ElementInfo {
+            semantic_id: id,
+            element_type: protocol::ElementType::Panel,
+            text: Some(text),
+            value,
+            content: None,
+            selected: None,
+            focused: None,
+            index: None,
+            role: Some(role.to_string()),
+            kind: None,
+            source: Some("ChatComposer".to_string()),
+            source_name: None,
+            selectable: Some(false),
+            status_kind: None,
+            action_disabled: None,
+            style: None,
+        };
+        let mut out = Vec::new();
+        if let Some(poll) = &c.poll {
+            out.push(panel("chat-poll-question".into(), "Question".into(), Some(chat.draft_text().to_string()), "pollQuestion"));
+            for (i, choice) in poll.choices.iter().enumerate() {
+                out.push(panel(format!("chat-poll-choice-{}", i + 1), format!("Choice {}", i + 1), Some(choice.clone()), "pollChoice"));
+            }
+        }
+        for (token, hidden) in &c.spoilers {
+            let mut e = panel(
+                format!("chat-spoiler:{}", token.trim_matches(['[', ']']).replace(' ', "-")),
+                token.clone(),
+                c.spoilers_revealed.then(|| hidden.clone()),
+                "spoiler",
+            );
+            e.status_kind = Some(if c.spoilers_revealed { "revealed" } else { "hidden" }.to_string());
+            out.push(e);
+            let mut reveal = panel("chat-spoiler-reveal".into(), if c.spoilers_revealed { "Hide" } else { "Reveal" }.into(), None, "button");
+            reveal.element_type = protocol::ElementType::Button;
+            reveal.selectable = Some(true);
+            out.push(reveal);
+        }
+        if let Some(quote) = &c.quote {
+            out.push(panel("chat-quote".into(), "Quoting".into(), Some(Self::preview_value(quote, 180)), "quote"));
+        }
+        if let Some(s) = &c.scheduled {
+            out.push(panel("chat-scheduled".into(), format!("Scheduled · sends {}", s.label.to_lowercase()), Some(Self::preview_value(&s.text, 180)), "scheduledSend"));
+        }
+        if let Some(q) = &c.find {
+            out.push(panel("chat-find-field".into(), "Find in conversation".into(), Some(q.clone()), "findField"));
+        }
+        out
     }
 
     pub(crate) fn script_list_result_label(result: &scripts::SearchResult) -> String {

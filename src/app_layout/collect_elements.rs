@@ -156,6 +156,14 @@ impl ScriptListApp {
 
     /// The line above the input as drawn: the same line and style the renderer uses
     /// (`crate::one_window::slot_line::slot_line_elements`).
+    fn view_band_elements(&self, cx: &gpui::App) -> Vec<protocol::ElementInfo> {
+        let tabs = self.view_tab_items(cx);
+        if tabs.is_empty() { return self.main_view_slot_line_elements(); }
+        let mut band:Vec<_>=tabs.iter().enumerate().map(|(i,t)| t.element(i)).collect();
+        if self.cursor_dictation_pending() { band.extend(self.main_view_slot_line_elements()); }
+        band
+    }
+
     fn main_view_slot_line_elements(&self) -> Vec<protocol::ElementInfo> {
         let header=self.observable_prompt_header();
         crate::one_window::slot_line::slot_line_elements(&header.line, header.style)
@@ -248,7 +256,7 @@ impl ScriptListApp {
         }
         let mut outcome = match &self.current_view {
             AppView::ScriptList => {
-                let mut context = if self.has_launcher_tabs() && !self.cursor_dictation_pending(){self.subject_tab_elements()}else{self.main_view_slot_line_elements()};
+                let mut context = if self.has_launcher_tabs() && !self.cursor_dictation_pending(){self.subject_tab_elements()}else{self.view_band_elements(cx)};
                 if self.has_launcher_tabs() && self.filter_text.is_empty() { if let Some(p)=self.one_window.subject_page() {let mut tile=protocol::ElementInfo::button(0,"Stage this subject");tile.semantic_id=format!("stage-subject:{}",p.id);tile.index=None;context.push(tile);} }
                 context.extend(self.main_input_subject_chip_element());
                 context.extend(self.main_input_context_chip_elements());
@@ -375,17 +383,52 @@ impl ScriptListApp {
                 selected_index,
             } => {
                 let rows = self.clipboard_history_visible_row_labels(filter);
-                ElementCollectionOutcome::complete_from(
-                    "clipboardHistory",
-                    self.collect_named_rows(
-                        "clipboard-filter",
-                        filter.clone(),
-                        "clipboard-history",
-                        &rows,
-                        *selected_index,
-                        limit,
-                    ),
-                )
+                let mut elements = self.collect_named_rows(
+                    "clipboard-filter",
+                    if self.clipboard_label_edit.is_some() {
+                        self.gpui_input_state.read(cx).value().to_string()
+                    } else {
+                        filter.clone()
+                    },
+                    "clipboard-history",
+                    &rows,
+                    *selected_index,
+                    limit,
+                );
+                // The Information panel's provenance and label, from the same record it draws.
+                if let Some((_, entry)) =
+                    self.clipboard_history_selected_visible_row(filter, *selected_index)
+                {
+                    let extras = crate::clipboard_history::entry_extras(&entry.id);
+                    let mut from = protocol::ElementInfo::panel("clip-from");
+                    from.text = Some("Copied from".into());
+                    from.value = Some(
+                        extras
+                            .source_app_name
+                            .clone()
+                            .or(extras.source_app_bundle_id.clone())
+                            .unwrap_or_else(|| "Not recorded".into()),
+                    );
+                    from.role = Some("information".into());
+                    elements.0.push(from);
+                    elements.1 += 1;
+                    if let Some(label) = extras.label {
+                        let mut e = protocol::ElementInfo::panel("clip-label");
+                        e.text = Some("Label".into());
+                        e.value = Some(label);
+                        e.role = Some("information".into());
+                        elements.0.push(e);
+                        elements.1 += 1;
+                    }
+                    if self.clipboard_label_edit.is_some() {
+                        let mut e = protocol::ElementInfo::panel("clip-labelling");
+                        e.text = Some("Labelling the highlighted clipping".into());
+                        e.role = Some("status".into());
+                        elements.0.push(e);
+                        elements.1 += 1;
+                    }
+                }
+                ElementCollectionOutcome::complete_from("clipboardHistory", elements)
             }
 
             AppView::ProfileSearchView {
@@ -657,20 +700,9 @@ impl ScriptListApp {
                 selected_index,
                 entries,
             } => {
-                let query = filter.trim().to_lowercase();
-                let rows: Vec<String> = entries
-                    .iter()
-                    .filter(|tip| {
-                        query.is_empty()
-                            || tip.title.to_lowercase().contains(&query)
-                            || tip.hint.to_lowercase().contains(&query)
-                            || tip.description.to_lowercase().contains(&query)
-                            || tip
-                                .keywords
-                                .iter()
-                                .any(|keyword| keyword.to_lowercase().contains(&query))
-                    })
-                    .map(|tip| tip.title.clone())
+                let rows: Vec<String> = script_kit_gpui::tips::visible_tip_indices(entries, filter)
+                    .into_iter()
+                    .map(|i| entries[i].title.clone())
                     .collect();
                 ElementCollectionOutcome::complete_from(
                     "tips",
@@ -693,17 +725,25 @@ impl ScriptListApp {
                 let rows = crate::mcp_resources::script_template_catalog_visible_row_names(
                     templates, filter,
                 );
-                ElementCollectionOutcome::complete_from(
-                    "scriptTemplateCatalog",
-                    self.collect_named_rows(
-                        "script-template-filter",
-                        filter.clone(),
-                        "script-templates",
-                        &rows,
-                        *selected_index,
-                        limit,
-                    ),
-                )
+                let mut elements = self.collect_named_rows(
+                    "script-template-filter",
+                    filter.clone(),
+                    "script-templates",
+                    &rows,
+                    *selected_index,
+                    limit,
+                );
+                // The starters included in one pending creation, as the chooser shows them.
+                let included = self.pending_script_template_titles();
+                if !included.is_empty() {
+                    let mut e = protocol::ElementInfo::panel("tpl-pending");
+                    e.text = Some(format!("One script from: {}", included.join(" + ")));
+                    e.value = Some(included.join("+"));
+                    e.role = Some("pendingCreation".into());
+                    elements.0.push(e);
+                    elements.1 += 1;
+                }
+                ElementCollectionOutcome::complete_from("scriptTemplateCatalog", elements)
             }
 
             AppView::EmojiPickerView {
@@ -1370,20 +1410,26 @@ impl ScriptListApp {
                 }
             }
 
-            AppView::DivPrompt { .. } => {
-                let total_count = 1;
-                let elements: Vec<protocol::ElementInfo> =
-                    vec![protocol::ElementInfo::panel("div-prompt")]
-                        .into_iter()
-                        .take(limit)
-                        .collect();
-                ElementCollectionOutcome::unsupported(
-                    "divPrompt",
-                    protocol::ProjectionReason::UnsupportedCustomDocument,
-                    elements,
-                    total_count,
-                )
-                .with_warning("panel_only_div_prompt")
+            AppView::DivPrompt { entity, .. } => {
+                let mut elements = entity.read(cx).review_elements(cx);
+                let total_count = elements.len();
+                elements.truncate(limit);
+                if total_count > 1 {
+                    ElementCollectionOutcome::partial(
+                        "divPrompt",
+                        protocol::ProjectionReason::UnsupportedCustomDocument,
+                        elements,
+                        total_count,
+                    )
+                } else {
+                    ElementCollectionOutcome::unsupported(
+                        "divPrompt",
+                        protocol::ProjectionReason::UnsupportedCustomDocument,
+                        elements,
+                        total_count,
+                    )
+                    .with_warning("panel_only_div_prompt")
+                }
             }
 
             AppView::FormPrompt { entity, .. } => {
@@ -1417,7 +1463,7 @@ impl ScriptListApp {
             AppView::EditorPrompt { entity, .. } => {
                 let editor = entity.read(cx);
                 let (elements, total_count) =
-                    self.collect_editor_prompt_elements(editor, "editor", limit);
+                    self.collect_editor_prompt_elements(editor, "editor", limit, cx);
                 Self::finalize_surface_outcome(
                     "editor-prompt",
                     "editor-prompt",
@@ -1547,7 +1593,7 @@ impl ScriptListApp {
             AppView::ScratchPadView { entity, .. } => {
                 let editor = entity.read(cx);
                 let (elements, total_count) =
-                    self.collect_editor_prompt_elements(editor, "scratch-pad", limit);
+                    self.collect_editor_prompt_elements(editor, "scratch-pad", limit, cx);
                 Self::finalize_surface_outcome(
                     "scratch-pad",
                     "scratch-pad",
@@ -1686,6 +1732,12 @@ impl ScriptListApp {
             }
         }
 
+        if !matches!(self.current_view, AppView::ScriptList) && self.has_view_band() {
+            let tabs = self.view_band_elements(cx);
+            outcome.total_count += tabs.len();
+            outcome.elements.splice(0..0, tabs);
+            outcome.elements.truncate(limit);
+        }
         self.append_footer_elements(&mut outcome, limit);
         // The pin is the window's state, drawn at the header's right end in every view, so it
         // goes with the header (after the line when it's projected) rather than after the list,
@@ -2060,13 +2112,16 @@ impl ScriptListApp {
                 }
                 crate::form_prompt::FormFieldEntity::TextArea(text_area) => {
                     let text_area = text_area.read(cx);
-                    Self::input_element(
+                    let mut field = Self::input_element(
                         field_name.as_str(),
                         field_label,
                         Some(Self::preview_value(text_area.value(), 240)),
                         focused,
                         Some(index),
-                    )
+                    );
+                    field.kind = Some("textarea".into());
+                    field.status_kind = text_area.expanded().then(|| "expanded_textarea".into());
+                    field
                 }
                 crate::form_prompt::FormFieldEntity::Checkbox(checkbox) => {
                     let checkbox = checkbox.read(cx);
@@ -2482,7 +2537,11 @@ impl ScriptListApp {
         Self::push_limited_element(
             &mut elements,
             limit,
-            protocol::ElementInfo::list("results", total_rows),
+            protocol::ElementInfo::list("results", total_rows).with_list_frame(
+                &self.main_menu_result_caches.committed_words, self.main_menu_result_revision(),
+                selected_grouped_index.and_then(|index| self.main_menu_committed_rows().iter().find(|r| r.grouped_index == index)).map(|r| r.semantic_id.clone()),
+                pending_query,
+            ),
         );
 
         if let Some(form) = handler_form.as_ref() {
@@ -2576,7 +2635,7 @@ impl ScriptListApp {
                             label,
                             icon.as_deref(),
                             None,
-                            if self.has_launcher_tabs() && self.filter_text.is_empty() {crate::list_item::SectionPresentationFamily::PreserveAuthored} else {crate::list_item::SectionPresentationFamily::Launcher},
+                            crate::list_item::SectionPresentationFamily::Launcher,
                         );
                         elements.push(protocol::ElementInfo {
                             semantic_id: protocol::generate_semantic_id(
@@ -2622,8 +2681,10 @@ impl ScriptListApp {
                             protocol::ElementContentKind::UserContent,
                         );
                         element.semantic_id = row.semantic_id.clone();
+                        element.content.get_or_insert_with(Default::default).source_timing = Some(row.source_timing);
                         element.kind = Some("calculator".to_string());
                         element.role = Some("row".to_string());
+                        element.status_kind = Some(if pending_query { "stale" } else { "current" }.into());
                         element.selectable = Some(row.eligibility.selectable);
                         element.action_disabled = pending_query
                             .then(|| "main_menu_query_pending".to_string())
@@ -2698,8 +2759,13 @@ impl ScriptListApp {
                         .flatten();
                     element.semantic_id = row.semantic_id.clone();
                     element.index = row.selectable_ordinal;
+                    element.content.get_or_insert_with(Default::default).source_timing = Some(row.source_timing);
+                    let stale = pending_query || row.stale;
+                    element.status_kind = Some(if stale { "stale" } else { "current" }.into());
+                    // A retained reading still occupies its keyboard ordinal; this is
+                    // not authority to submit. Pending/stale actions are disabled.
                     element.selectable = Some(row.eligibility.selectable);
-                    element.action_disabled = pending_query
+                    element.action_disabled = stale
                         .then(|| "main_menu_query_pending".to_string())
                         .or_else(|| {
                             (!row.eligibility.activatable)

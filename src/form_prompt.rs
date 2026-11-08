@@ -108,6 +108,67 @@ impl FormPromptState {
             .collect()
     }
 
+    pub(crate) fn context_action_prefix(&self, instance: u64, cx: &App) -> String {
+        format!(
+            "form:fields:{instance}:{}:",
+            self.dictation_input_revision(cx)
+        )
+    }
+
+    /// The operations available for this form instance and its current editing revision.
+    pub fn context_actions(&self, instance: u64, cx: &App) -> Vec<crate::actions::Action> {
+        use crate::actions::{Action, ActionCategory};
+        let prefix = self.context_action_prefix(instance, cx);
+        let mut actions = Vec::new();
+        if let Some((field, FormFieldEntity::TextArea(e))) = self.fields.get(self.focused_index) {
+            let area = e.read(cx);
+            if area.can_resize() {
+                let label = field.label.as_deref().unwrap_or(&field.name);
+                let verb = if area.expanded() {
+                    "Restore height of"
+                } else {
+                    "Expand"
+                };
+                actions.push(
+                    Action::new(
+                        format!("{prefix}extent"),
+                        format!("{verb} {label}"),
+                        Some("Resize only this field; keep its text and selection".into()),
+                        ActionCategory::ScriptContext,
+                    )
+                    .with_section("Form"),
+                );
+            }
+        }
+        actions.push(Action::new(format!("{prefix}reset"), "Reset form", Some("Start over with the original values, without submitting. Runs after an eight-second wait.".into()), ActionCategory::ScriptContext).with_section("Form"));
+        actions
+    }
+
+    /// Toggle the focused multiline field’s height without replacing its editor.
+    pub fn toggle_focused_extent(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, FormFieldEntity::TextArea(e))) = self.fields.get(self.focused_index) {
+            e.update(cx, |area, cx| area.toggle_extent(cx));
+            self.scroll.scroll_to_item(self.focused_index);
+            cx.notify();
+        }
+    }
+
+    /// Start a new participant from the declared defaults. New field entities
+    /// discard previous edit histories and validation hints as well as values.
+    /// Returns false without changing the form if a fresh revision cannot be issued.
+    pub fn reset_for_next_participant(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(next_epoch) = self.dictation_input_revision(cx).checked_add(1) else {
+            return false;
+        };
+        let defaults = self.fields.iter().map(|(f, _)| f.clone()).collect();
+        self.fields = Self::build_field_entities(defaults, self.colors, cx);
+        self.focus_revision = next_epoch;
+        self.focused_index = 0;
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+        true
+    }
+
     pub fn focused_value(&self, cx: &App) -> Option<String> {
         self.fields
             .get(self.focused_index)
@@ -371,14 +432,33 @@ impl FormPromptState {
         if self.fields.is_empty() {
             return;
         }
-        self.set_focused_index(index.min(self.fields.len() - 1));
+        self.visit_field(index.min(self.fields.len() - 1), cx);
         if let Some(focus_handle) = self.focus_handle_at(self.focused_index, cx) {
             focus_handle.focus(window, cx);
         }
         cx.notify();
     }
 
-    pub fn focus_field_by_semantic_id(&mut self, semantic_id: &str) -> Option<String> {
+    fn visit_field(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.focused_index != index {
+            if let Some((_, field)) = self.fields.get(self.focused_index) {
+                match field {
+                    FormFieldEntity::TextField(field) => {
+                        field.update(cx, |f, cx| f.finish_visit(cx))
+                    }
+                    FormFieldEntity::TextArea(field) => field.update(cx, |f, _| f.finish_visit()),
+                    FormFieldEntity::Checkbox(_) => (),
+                }
+            }
+        }
+        self.set_focused_index(index);
+    }
+
+    pub fn focus_field_by_semantic_id(
+        &mut self,
+        semantic_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let semantic_prefix = self.semantic_prefix();
         let index = self
             .fields
@@ -391,7 +471,7 @@ impl FormPromptState {
                 (field_semantic_id == semantic_id).then_some(index)
             })?;
 
-        self.set_focused_index(index);
+        self.visit_field(index, cx);
         self.fields
             .get(index)
             .map(|(field, _)| field.label.clone().unwrap_or_else(|| field.name.clone()))
@@ -585,6 +665,52 @@ mod tests {
             })
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn resize_one_field_and_start_over_without_submitting(cx: &mut gpui::TestAppContext) {
+    let window = cx.add_window(|_, cx| FormPromptState::new("form-test".into(), "<input name='host' value='Runner'><textarea name='notes'>Line one\nLine two</textarea>".into(), FormFieldColors::default(), cx));
+    cx.run_until_parked();
+    let before = window
+        .update(cx, |f, w, cx| {
+            f.set_input("Another host".into(), cx);
+            f.focus_field_at(1, w, cx);
+            let rect = f.scroll.bounds_for_item(1).unwrap();
+            let stable = (
+                f.scroll.bounds_for_item(0).unwrap().size.height,
+                w.bounds().size,
+            );
+            f.toggle_focused_extent(cx);
+            (rect.size.height, stable)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |f, w, cx| {
+            assert!(f.scroll.bounds_for_item(1).unwrap().size.height > before.0);
+            assert_eq!(
+                (
+                    f.scroll.bounds_for_item(0).unwrap().size.height,
+                    w.bounds().size
+                ),
+                before.1
+            );
+            assert_eq!(f.focused_value(cx).as_deref(), Some("Line one\nLine two"));
+            f.set_input("Unsent second entry".into(), cx);
+            let epoch = f.dictation_input_revision(cx);
+            assert!(f.reset_for_next_participant(cx));
+            assert_eq!(
+                f.field_values(cx),
+                [
+                    ("host".into(), "Runner".into()),
+                    ("notes".into(), "Line one\nLine two".into())
+                ]
+            );
+            assert_eq!(f.focused_index, 0);
+            assert!(f.dictation_input_revision(cx) > epoch);
+        })
+        .unwrap();
 }
 
 #[cfg(test)]

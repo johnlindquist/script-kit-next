@@ -282,7 +282,8 @@ fn main_window_footer_contract_legacy_view_buttons_match_real_keyboard_actions()
             true,
         )),
         vec![
-            (FooterAction::Run, "↵", "Open in Notes Window"),
+            (FooterAction::Run, "↵", "Open Note"),
+            (FooterAction::Actions, "⌘K", "Actions"),
             (FooterAction::Close, "Esc", "Back"),
         ],
         "standalone Notes Browse must name its real Enter destination"

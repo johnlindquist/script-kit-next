@@ -391,7 +391,11 @@ fn replace_or_append_section(
 
 /// History saves must use the same labelled metadata and body-safe fences as launcher captures.
 pub fn render_clipboard_snippet_section(keyword: &str, body: &str) -> Result<String, String> {
-    if keyword.is_empty() || !keyword.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) {
+    if keyword.is_empty()
+        || !keyword
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    {
         return Err("Invalid generated snippet keyword".into());
     }
     let mut metadata = Map::new();
@@ -550,10 +554,17 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tool, "paste");
         assert_eq!(rows[0].scriptlet_content, body);
-        assert_eq!(rows[0].typed_metadata.as_ref().and_then(|m| m.keyword.as_deref()), Some(key));
+        assert_eq!(
+            rows[0]
+                .typed_metadata
+                .as_ref()
+                .and_then(|m| m.keyword.as_deref()),
+            Some(key)
+        );
 
         let legacy = format!("## {key}\n\n```\nname: {key}\ntool: paste\nkeyword: {key}\n```\n\n```paste\nBring the card\n```\n");
-        let legacy_rows = crate::scriptlets::parse_markdown_as_scriptlets(&legacy, Some("clipboard-snippets.md"));
+        let legacy_rows =
+            crate::scriptlets::parse_markdown_as_scriptlets(&legacy, Some("clipboard-snippets.md"));
         assert_eq!(legacy_rows[0].metadata.keyword.as_deref(), Some(key));
         assert_eq!(legacy_rows[0].tool, "paste");
         let unrelated = crate::scriptlets::parse_markdown_as_scriptlets(&legacy, Some("other.md"));

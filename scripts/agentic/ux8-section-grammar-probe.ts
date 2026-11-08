@@ -80,10 +80,6 @@ function choiceElements(result: Json): Json[] {
   return elements(result).filter((element) => element.type === "choice" && element.selectable === true);
 }
 
-function uppercase(value: string): string {
-  return value.toLocaleUpperCase("en-US");
-}
-
 async function capture(driver: Driver, filename: string, target: Json = { type: "main" }): Promise<Json> {
   const path = join(artifactDir, filename);
   const shot = await driver.captureScreenshot({ target, savePath: path, timeoutMs: 10_000 });
@@ -151,7 +147,7 @@ async function mainState(driver: Driver, name: string, filter: string): Promise<
   for (const header of sourceBackedHeaders) {
     const authored = String(header.value);
     const display = String(header.text ?? "");
-    assert(display === uppercase(authored), `${name}: display label is not presentation-only uppercase`, header);
+    assert(display === authored, `${name}: section heading changed the authored casing`, header);
   }
   const layout = await driver.getLayoutInfo({ target: { type: "main" } }, { timeoutMs: 10_000 });
   const markers = mainMarkers(layout);
@@ -212,12 +208,12 @@ try {
   assert(new Set(yValues).size === 1, "first selectable row moved across non-empty query states", states);
   assert(
     states.some((state) =>
-      typeof state.firstHeader.value === "string" && state.firstHeader.text !== state.firstHeader.value
+      typeof state.firstHeader.value === "string" && /[a-z]/.test(state.firstHeader.value) && state.firstHeader.text === state.firstHeader.value
     ),
-    "runtime fixture did not prove source/display label separation",
+    "runtime fixture did not expose a mixed-case heading unchanged",
     states,
   );
-  const mainShot = await capture(driver, "main-uppercase-stable-slot.png");
+  const mainShot = await capture(driver, "main-authored-case-stable-slot.png");
 
   const zero = await mainState(driver, "zero-results", "type:script __ux8_no_match_8f6c__");
   assert(zero.count === 0, "zero-result control unexpectedly matched", zero);
@@ -238,11 +234,11 @@ try {
   const sections = Array.isArray(rowGeometry?.sections) ? rowGeometry.sections as Json[] : [];
   assert(sections.length > 0, "Actions header-mode fixture exposed no sections", actionsState);
   for (const section of sections) {
-    assert(section.displayLabel === uppercase(String(section.semanticLabel)), "Actions display label is not uppercase", section);
+    assert(section.displayLabel === section.semanticLabel, "Actions heading changed the authored casing", section);
     assert(section.labelTier === "strong", "Actions section label is not strong", section);
     assert(section.countTier === "muted" && section.iconTier === "muted", "Actions metadata tiers are not muted", section);
   }
-  const actionsShot = await capture(driver, "actions-uppercase-sections.png", actionsTarget);
+  const actionsShot = await capture(driver, "actions-authored-case-sections.png", actionsTarget);
   await driver.simulateGpuiKeyDown("escape", { target: actionsTarget, timeoutMs: 10_000 });
   await waitForWindow(driver, "actions-dialog", false);
 

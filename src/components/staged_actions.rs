@@ -25,6 +25,7 @@ pub(crate) struct StagedActionRow {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) description: Option<String>,
+    pub(crate) disabled_reason: Option<String>,
     pub(crate) icon: String,
     pub(crate) selected: bool,
     /// Title letters that matched what's typed.
@@ -48,7 +49,11 @@ pub(crate) fn staged_action_slots(dialog: &ActionsDialog) -> Vec<Option<StagedAc
                 .map(|action| StagedActionRow {
                     id: action.id.clone(),
                     title: action.title.clone(),
-                    description: action.description.clone().filter(|text| !text.is_empty()),
+                    description: action
+                        .disabled_reason()
+                        .map(str::to_owned)
+                        .or_else(|| action.description.clone().filter(|text| !text.is_empty())),
+                    disabled_reason: action.disabled_reason().map(str::to_owned),
                     icon: format!("{:?}", action.icon.unwrap_or(IconName::Settings)),
                     selected: selected.as_deref() == Some(action.id.as_str()),
                     highlights: dialog
@@ -102,7 +107,9 @@ pub(crate) fn render_staged_actions(
             .id(ElementId::Name(semantic_id.clone().into()))
             .debug_selector(move || selector)
             .h(px(row_height))
-            .on_click(move |_, window, cx| on_click(id.clone(), window, cx))
+            .when(row.disabled_reason.is_none(), |div| {
+                div.on_click(move |_, window, cx| on_click(id.clone(), window, cx))
+            })
             .child(
                 ListItem::new(row.title.clone(), colors)
                     .index(ix)
@@ -112,6 +119,7 @@ pub(crate) fn render_staged_actions(
                     .highlight_indices(row.highlights.clone())
                     .description_highlight_indices(row.description_highlights.clone())
                     .selected(row.selected)
+                    .disabled(row.disabled_reason.is_some())
                     .main_menu_theme(main_menu_theme),
             )
             .into_any_element()

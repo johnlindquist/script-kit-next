@@ -2179,7 +2179,7 @@ impl ScriptListApp {
                             "notesBrowse".to_string(),
                             None,
                             None,
-                            search.query.clone(),
+                            search.active_input().to_owned(),
                             dataset_count,
                             visible_count,
                             search.selected_index() as i32,
@@ -2667,19 +2667,7 @@ impl ScriptListApp {
                         selected_index,
                         entries,
                     } => {
-                        let query = filter.trim().to_lowercase();
-                        let visible: Vec<_> = entries
-                            .iter()
-                            .filter(|tip| {
-                                query.is_empty()
-                                    || tip.title.to_lowercase().contains(&query)
-                                    || tip.hint.to_lowercase().contains(&query)
-                                    || tip
-                                        .keywords
-                                        .iter()
-                                        .any(|keyword| keyword.to_lowercase().contains(&query))
-                            })
-                            .collect();
+                        let visible = script_kit_gpui::tips::visible_tip_indices(entries, filter);
                         (
                             "tips".to_string(),
                             None,
@@ -2688,7 +2676,7 @@ impl ScriptListApp {
                             entries.len(),
                             visible.len(),
                             *selected_index as i32,
-                            visible.get(*selected_index).map(|tip| tip.title.clone()),
+                            visible.get(*selected_index).map(|&i| entries[i].title.clone()),
                         )
                     }
                     AppView::ScriptTemplateCatalogView {
@@ -5357,10 +5345,15 @@ impl ScriptListApp {
                 }
                 self.prepare_constructed_sdk_prompt("drop", false, cx);
             }
-            PromptMessage::ShowTemplate { id, template } => {
+            PromptMessage::ShowTemplate { id, template, origin } => {
+                let Ok(defaults_owner) = origin.resolve(self.current_script_pid, self.current_script_subject.as_ref().filter(|s|s.is_script).map(|s|s.path.as_str())) else {
+                    tracing::warn!(event="stale_template_owner", "Discarded a template from a retired script session");
+                    return;
+                };
                 let seed = PromptSeed::Template(TemplatePromptSeed {
                     common: PromptSeedCommon::sdk(id, None, self.response_sender.clone()),
                     template,
+                    defaults_owner,
                 });
                 if let Err(error) = self.construct_prompt_seed(seed, cx) {
                     self.notice_failed(format!("Couldn't show the script's prompt: {error}"), cx);
@@ -6678,7 +6671,12 @@ impl ScriptListApp {
                 self.set_filter_text_immediate(text.to_string(), window, cx);
                 cx.notify();
             }
+            AppView::NotesBrowseView { .. } => {
+                self.set_filter_text_immediate(text.to_string(),window,cx);
+                return Ok(());
+            }
             AppView::DayPage { entity } => {
+                anyhow::ensure!(!entity.read(cx).fragment_locked,"fragment_editing_locked");
                 let entity = entity.clone();
                 entity.update(cx, |view, cx| {
                     view.set_input(text.to_string(), window, cx);
@@ -6778,6 +6776,7 @@ impl ScriptListApp {
         submit: bool,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<String> {
+        anyhow::ensure!(self.one_window_view_staged().is_none() && !semantic_id.starts_with("staged-action:"), "staged_action_requires_current_window");
         if semantic_id.starts_with("staged:") {
             self.pick_visible_staged_row(semantic_id,submit,cx)?;
             return Ok(semantic_id.to_owned());
@@ -6821,7 +6820,7 @@ impl ScriptListApp {
         if let AppView::FormPrompt { entity, .. } | AppView::CreateAiPresetView { entity } = &self.current_view {
             let entity = entity.clone();
             let selected = entity.update(cx, |form, cx| {
-                let selected = form.focus_field_by_semantic_id(semantic_id);
+                let selected = form.focus_field_by_semantic_id(semantic_id, cx);
                 cx.notify();
                 selected
             });

@@ -36,6 +36,7 @@ pub enum EmojiPickerAction {
     CopyName,
     CopyUnicode,
     CopySection,
+    BrowseCategory(Option<crate::emoji::EmojiCategory>),
     Pin(crate::emoji_pins::PinEdit),
     Forget,
     Tone(SkinTone),
@@ -46,6 +47,17 @@ impl EmojiPickerAction {
     pub fn from_action_id(action_id: &str) -> Option<Self> {
         use crate::emoji_pins::PinEdit;
         let id = action_id.strip_prefix("emoji:").unwrap_or(action_id);
+        if let Some(name) = id.strip_prefix("emoji_browse_category:") {
+            let category = if name == "all" {
+                None
+            } else {
+                Some(
+                    crate::emoji::all_categories()
+                        .find(|category| category.display_name() == name)?,
+                )
+            };
+            return Some(Self::BrowseCategory(category));
+        }
         Some(match id {
             "emoji_paste" => Self::Paste { keep_open: false },
             "emoji_paste_keep_open" => Self::Paste { keep_open: true },
@@ -209,6 +221,26 @@ pub fn get_emoji_context_actions(emoji: &EmojiActionInfo) -> Vec<Action> {
         );
     }
 
+    // Browse one category on its own, whatever is typed.
+    for category in crate::emoji::all_categories() {
+        actions.push(
+            action(
+                &format!("emoji:emoji_browse_category:{}", category.display_name()),
+                format!("Browse {} Category", category.display_name()),
+                "Show only this category; a search is not needed",
+            )
+            .with_section("Category"),
+        );
+    }
+    actions.push(
+        action(
+            "emoji:emoji_browse_category:all",
+            "Browse All Categories",
+            "Show every category again",
+        )
+        .with_section("Category"),
+    );
+
     if let Some(tones) = emoji.tones {
         use strum::IntoEnumIterator as _;
         for tone in SkinTone::iter() {
@@ -344,6 +376,26 @@ mod tests {
             EmojiPickerAction::from_action_id(&emoji_tone_action_id(SkinTone::MediumDark)),
             Some(EmojiPickerAction::Tone(SkinTone::MediumDark))
         );
+        for category in crate::emoji::all_categories() {
+            let id = format!("emoji_browse_category:{}", category.display_name());
+            for candidate in [id.clone(), format!("emoji:{id}")] {
+                assert_eq!(
+                    EmojiPickerAction::from_action_id(&candidate),
+                    Some(EmojiPickerAction::BrowseCategory(Some(category)))
+                );
+            }
+        }
+        assert_eq!(
+            EmojiPickerAction::from_action_id("emoji:emoji_browse_category:all"),
+            Some(EmojiPickerAction::BrowseCategory(None))
+        );
+        for invalid in [
+            "emoji_browse_category:",
+            "emoji_browse_category:unknown",
+            "emoji_browse_category:ALL",
+        ] {
+            assert_eq!(EmojiPickerAction::from_action_id(invalid), None);
+        }
         assert_eq!(EmojiPickerAction::from_action_id("emoji_tone_purple"), None);
         assert_eq!(EmojiPickerAction::from_action_id("clipboard_copy"), None);
         assert_eq!(emoji_unicode_text("\u{1F44B}\u{1F3FD}"), "U+1F44B U+1F3FD");

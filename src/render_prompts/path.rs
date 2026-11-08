@@ -173,7 +173,7 @@ impl ScriptListApp {
         entity: Entity<PathPrompt>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let context = self.prompt_header_context();
+        let context = self.view_band_snapshot(cx);
         entity.update(cx, |prompt, _cx| prompt.set_header_context(context));
         tracing::info!(
             surface = "render_prompts::path",

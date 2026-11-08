@@ -145,7 +145,7 @@ impl Render for PathPrompt {
             );
 
         let container = if let Some(context) = &self.header_context {
-            let header = crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+            let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
                 menu_def, context.render(&self.theme, menu_def), header,
             );
             div().id(gpui::ElementId::Name("window:path".into()))
@@ -153,7 +153,7 @@ impl Render for PathPrompt {
                 .child(crate::components::main_view_chrome::render_main_view_header_with_context_outset(
                     header, menu_def.header_info_bar.context_edge_outset_x,
                 ))
-                .child(content)
+                .child(crate::components::main_view_chrome::tab_panel_control_container(Some(&self.theme)).child(content))
                 .when_some(footer, |root, footer| root.child(footer))
         } else {
             crate::components::render_minimal_list_prompt_shell_with_footer(0.0, None, header, content, footer)

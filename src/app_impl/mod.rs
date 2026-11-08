@@ -39,6 +39,10 @@ mod filtering_cache;
 mod intent_launcher;
 #[path = "intent_live.rs"]
 mod intent_live;
+/// Opens a link in the default browser (used by list actions).
+pub(crate) fn intent_live_open_url(url: &str) -> anyhow::Result<()> {
+    intent_live::open_url(url, None)
+}
 #[path = "../launch_filter_policy.rs"]
 mod launch_filter_policy;
 #[path = "lifecycle_reset.rs"]
@@ -78,6 +82,7 @@ mod refresh_scriptlets;
 mod registries_state;
 #[path = "root_brain_inbox.rs"]
 mod root_brain_inbox;
+pub(crate) use root_brain_inbox::root_brain_inbox_item_actions;
 #[path = "root_brain_search.rs"]
 mod root_brain_search;
 #[path = "root_file_search.rs"]

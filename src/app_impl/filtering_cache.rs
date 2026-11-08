@@ -2459,16 +2459,9 @@ impl ScriptListApp {
                         }
                     }
 
-                    // File rows arrive asynchronously, and the builder already
-                    // orders them so rows seen before Spotlight answers stay on
-                    // top. Pinning displayed rows would keep the loading header
-                    // and "Open full File Search" above the late matches and
-                    // push every Spotlight match under a "More results" header.
-                    let keep_displayed_rows = !matches!(
-                        rich_source,
-                        crate::spine::catalog_subsearch::ContextSubsearchSource::File
-                            | crate::spine::catalog_subsearch::ContextSubsearchSource::Project
-                    );
+                    // The full-search handoff is a painted target too. Late
+                    // Spotlight matches belong after every still-offered row.
+                    let keep_displayed_rows = true;
                     self.main_menu_result_caches.store_grouped_results(
                         rich_cache_key,
                         grouped_items,
@@ -2478,6 +2471,7 @@ impl ScriptListApp {
                         computed_filter_text,
                         Default::default(),
                         keep_displayed_rows,
+                        None,
                     )?;
                     return Ok(true);
                 }
@@ -2517,6 +2511,7 @@ impl ScriptListApp {
                             computed_filter_text,
                             Default::default(),
                             true,
+                            None,
                         )?;
                         return Ok(true);
                     }
@@ -2597,6 +2592,7 @@ impl ScriptListApp {
                     computed_filter_text,
                     Default::default(),
                     true,
+                    None,
                 )?;
                 return Ok(true);
             }
@@ -3115,6 +3111,7 @@ impl ScriptListApp {
             &raw_filter_text,
             ranking_evidence,
             !laid_out_by_one_window,
+            laid_out_by_one_window.then_some(&self.one_window_host.retired_keys),
         )?;
 
         if logging::filter_perf_trace_enabled() || elapsed >= std::time::Duration::from_millis(8) {

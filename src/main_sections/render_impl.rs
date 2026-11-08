@@ -694,7 +694,7 @@ impl Render for ScriptListApp {
                 .render_browser_history(filter, selected_index, cx)
                 .into_any_element(),
             AppView::NotesBrowseView { search } => self
-                .render_notes_browse_portal(search, cx)
+                .render_notes_browse_portal(*search, cx)
                 .into_any_element(),
             AppView::DayPage { entity } => entity.into_any_element(),
         };
@@ -917,17 +917,13 @@ impl Render for ScriptListApp {
                 .min_h(px(0.))
                 .flex()
                 .flex_col()
-                .child(self.render_main_view_slot_line_header(menu_def))
+                .child(self.render_body_owned_header(menu_def, cx))
                 .child(
-                    div()
+                    crate::components::main_view_chrome::tab_panel_control_container(Some(&self.theme))
                         .id(crate::components::main_view_chrome::MAIN_VIEW_MAIN_ID)
                         .debug_selector(|| {
                             crate::components::main_view_chrome::MAIN_VIEW_MAIN_ID.to_string()
                         })
-                        .flex_1()
-                        .w_full()
-                        .min_h(px(0.))
-                        .overflow_hidden()
                         .child(main_content),
                 )
                 .into_any_element()
@@ -937,12 +933,23 @@ impl Render for ScriptListApp {
         // footer floats inside its bottom zone above the same Metal host.
         div()
             .id("main-window-root")
+            .on_mouse_move(cx.listener(|this,event:&gpui::MouseMoveEvent,_,_| {
+                // The row handler runs first in the bubble path. Movement
+                // elsewhere releases its point; a layout-only leave does not.
+                if this.main_menu_pointer_aim.as_ref().is_some_and(|(p,_)| *p != event.position) {
+                    this.main_menu_pointer_aim = None;
+                }
+            }))
             .size_full()
             .relative()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !event.keystroke.modifiers.platform { crate::hotkeys::commit_main_gesture_typing(); }
                 let key = event.keystroke.key.as_str();
                 if this.cursor_local_key(event,cx) {cx.stop_propagation();return;}
+                // Shared input, body-owned lists and a staged panel all see the
+                // same tab event before a nested list consumes it. Editors/field
+                // traversal keep it when view_tab_key reports no owner.
+                if this.view_tab_key(key, &event.keystroke.modifiers, window, cx) {cx.stop_propagation();return;}
 
                 // The internal brain-memory preview is a sessionless DivPrompt:
                 // Enter/Escape close it back to the launcher list here instead

@@ -72,6 +72,8 @@ pub mod prototype {
 pub mod app {
     /// The line above the input: always present, one height.
     pub const SLOT_LINE_PX: f32 = 34.0;
+    /// Reserved beneath the input, including views with just one context.
+    pub const CONTEXT_TAB_PX: f32 = 38.0;
     /// Every list's first header; the existing Tahoe section header height.
     pub const LIST_HEADER_PX: f32 = 28.0;
     pub const ROW_PX: f32 = 44.0;
@@ -396,6 +398,9 @@ pub mod ledger_words {
     pub const BUN_MISSING: &str = "bun is not installed";
     pub const BUN_INSTALL: &str = "Install from bun.sh";
     pub const BUN_URL: &str = "https://bun.sh";
+    pub const PERMISSIONS_CONTINUE: &str = "Continue without them";
+    pub const PERMISSIONS_CONTINUE_SUB: &str =
+        "Some things won't be able to run until they're allowed";
 
     /// "Didn't send: To Sarah" / "Didn't run: Empty Trash".
     pub fn stopped(label: &str, run: bool) -> String {

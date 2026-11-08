@@ -1116,6 +1116,30 @@ impl ActionsDialog {
         }
     }
 
+    /// A deliberate jump can name a row outside the virtual list's measured
+    /// prefix. Pixel-distance reveal alone can stop several rows short there.
+    /// Use the exact grouped index for an unmeasured target; keep ordinary
+    /// minimal reveal for measured rows. Passive refresh never takes this path.
+    fn reveal_deliberately_selected_action(&self) {
+        let Some(ix) = self.selected_index else {
+            return;
+        };
+        if self.list_state.bounds_for_item(ix).is_some() {
+            self.list_state.scroll_to_reveal_item(ix);
+        } else {
+            // An initial section header belongs with the first selectable row.
+            let top = if first_selectable_index(&self.grouped_items) == Some(ix) {
+                0
+            } else {
+                ix
+            };
+            self.list_state.scroll_to(gpui::ListOffset {
+                item_ix: top,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     fn search_placeholder_text(&self) -> SharedString {
         self.config
             .search_placeholder
@@ -1372,6 +1396,7 @@ impl ActionsDialog {
         on_select: ActionCallback,
         file_info: Option<&FileInfo>,
         dir_info: Option<&crate::actions::FileSearchDirectoryInfo>,
+        file_sort_mode: crate::actions::FileSearchSortMode,
         theme: Arc<theme::Theme>,
     ) -> Self {
         let mut actions = Vec::new();
@@ -1382,6 +1407,11 @@ impl ActionsDialog {
         if let Some(dir_info) = dir_info {
             actions.extend(crate::actions::builders::get_file_search_directory_actions(
                 dir_info,
+            ));
+        } else {
+            // Search results can be ordered too, by name or modification date.
+            actions.extend(crate::actions::builders::get_file_search_sort_actions(
+                file_sort_mode,
             ));
         }
         // Run 14 Pass 1 — global actions are a fallback so the file-search
@@ -1555,8 +1585,36 @@ impl ActionsDialog {
         >,
         theme: Arc<theme::Theme>,
     ) -> Self {
-        let root_route =
+        Self::with_chat_commands_and_composer(
+            focus_handle,
+            on_select,
+            chat_info,
+            command_bindings,
+            Vec::new(),
+            theme,
+        )
+    }
+
+    /// The chat's actions with the composer's own actions first.
+    pub(crate) fn with_chat_commands_and_composer(
+        focus_handle: FocusHandle,
+        on_select: ActionCallback,
+        chat_info: &ChatPromptInfo,
+        command_bindings: Vec<
+            crate::components::conversation_actions::BoundConversationCommand<
+                crate::components::conversation_actions::ChatPromptConversationCommand,
+            >,
+        >,
+        composer: Vec<Action>,
+        theme: Arc<theme::Theme>,
+    ) -> Self {
+        let mut root_route =
             super::builders::get_chat_root_route_with_facts(chat_info, command_bindings);
+        if !composer.is_empty() {
+            let mut actions = composer;
+            actions.append(&mut root_route.actions);
+            root_route.actions = actions;
+        }
         let config = ActionsDialogConfig::default();
 
         logging::log(
@@ -1747,6 +1805,32 @@ impl ActionsDialog {
     }
 
     // ── Route / back-stack methods ─────────────────────────────────────────
+
+    /// Retire a withdrawn subject without moving its rows or selecting another action.
+    /// Escape from a drill-down must not restore enabled actions from a saved route.
+    pub(crate) fn retire_subject_actions(&mut self, reason: &str, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let mut disable = |actions: &mut Vec<Action>| {
+            for action in actions {
+                if action.disabled_reason() != Some(reason) {
+                    *action = action.clone().disabled(reason);
+                    changed = true;
+                }
+            }
+        };
+        disable(&mut self.actions);
+        for state in &mut self.route_stack {
+            disable(&mut state.route.actions);
+        }
+        for route in self.drill_down_routes.values_mut() {
+            disable(&mut route.actions);
+        }
+        if changed {
+            self.clear_mouse_submit_arm();
+            self.data_changed();
+            cx.notify();
+        }
+    }
 
     /// Replace the route stack with a single root route.
     pub fn set_root_route(&mut self, route: ActionsDialogRoute) {
@@ -3035,6 +3119,16 @@ impl ActionsDialog {
     /// - `has_action=true`: Send ActionTriggered back to SDK
     /// - `has_action=false`: Submit value directly
     pub fn set_sdk_actions(&mut self, actions: Vec<ProtocolAction>) {
+        self.set_sdk_actions_with_host(actions, Vec::new());
+    }
+
+    /// Native prompt rows follow script-defined rows. Keep SDK indices intact;
+    /// a native row has no protocol callback and cannot impersonate one.
+    pub(crate) fn set_sdk_actions_with_host(
+        &mut self,
+        actions: Vec<ProtocolAction>,
+        host: Vec<Action>,
+    ) {
         let previously_selected_action_id = self.get_selected_action_id();
         let total_count = actions.len();
         let mut sdk_action_indices = Vec::new();
@@ -3084,6 +3178,7 @@ impl ActionsDialog {
             ),
         );
 
+        converted.extend(host.into_iter().filter(|row| !seen_names.contains(&row.id)));
         self.actions = converted;
         self.reset_filter_to_all();
         self.search_text.clear();
@@ -3892,7 +3987,7 @@ impl ActionsDialog {
         self.actions_selection_user_moved = true;
         self.clear_mouse_submit_arm();
         self.update_pending_scrollbar_reveal_offset(self.effective_row_height());
-        self.scroll_to_selected();
+        self.reveal_deliberately_selected_action();
         cx.notify();
         Some(action_id.to_string())
     }
@@ -4228,7 +4323,7 @@ impl ActionsDialog {
         self.actions_selection_user_moved = true;
         self.clear_mouse_submit_arm();
         self.update_pending_scrollbar_reveal_offset(self.effective_row_height());
-        self.scroll_to_selected();
+        self.reveal_deliberately_selected_action();
         self.trigger_scrollbar_activity(cx);
         cx.notify();
     }

@@ -680,7 +680,7 @@ pub fn coerce_eligibility_selection(rows: &[RowEligibility], index: usize) -> Op
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionPresentationFamily {
-    /// Launcher-family lists use presentation-only uppercase and strong label emphasis.
+    /// Launcher headers keep the authored spelling and use strong label emphasis.
     Launcher,
     /// Other list families preserve authored casing and their quieter existing emphasis.
     PreserveAuthored,
@@ -724,13 +724,9 @@ pub fn resolve_section_header_presentation(
     family: SectionPresentationFamily,
 ) -> SectionHeaderPresentation {
     let semantic_label: SharedString = label.to_string().into();
-    let display_label = match family {
-        SectionPresentationFamily::Launcher => label.to_uppercase().into(),
-        SectionPresentationFamily::PreserveAuthored => semantic_label.clone(),
-    };
     SectionHeaderPresentation {
+        display_label: semantic_label.clone(),
         semantic_label,
-        display_label,
         count: count.map(|value| value.to_string().into()),
         icon: icon.map(|value| value.to_string().into()),
         label_tier: match family {
@@ -1185,6 +1181,7 @@ pub struct ListItem {
     destructive_text_color: Option<u32>,
     selected: bool,
     disabled: bool,
+    stale_text: bool,
     /// Whether this item is being hovered (subtle visual feedback, separate from selected)
     hovered: bool,
     colors: ListItemColors,
@@ -1265,6 +1262,7 @@ impl ListItem {
             destructive_text_color: None,
             selected: false,
             disabled: false,
+            stale_text: false,
             hovered: false,
             colors,
             index: None,
@@ -1417,6 +1415,12 @@ impl ListItem {
     /// Set whether this item is selected
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// A stale reading keeps its focus tile, but its text does not look armed.
+    pub fn stale_text(mut self, stale: bool) -> Self {
+        self.stale_text = stale;
         self
     }
 
@@ -1661,6 +1665,9 @@ impl RenderOnce for ListItem {
             Some(IconKind::Image(render_image)) => {
                 // Render pre-decoded image directly (no decoding on render - critical for perf)
                 let image = render_image.clone();
+                // An opaque raster may fill its entire bitmap. Keep the
+                // selected tile visible around it just as for a vector glyph.
+                let image_size = if icon_tile { svg_size } else { icon_size };
                 div()
                     .w(icon_size)
                     .h(icon_size)
@@ -1670,8 +1677,8 @@ impl RenderOnce for ListItem {
                     .flex_shrink_0()
                     .child(
                         img(move |_window: &mut Window, _cx: &mut App| Some(Ok(image.clone())))
-                            .w(icon_size)
-                            .h(icon_size)
+                            .w(image_size)
+                            .h(image_size)
                             .object_fit(ObjectFit::Contain),
                     )
             }
@@ -1759,6 +1766,9 @@ impl RenderOnce for ListItem {
 
         // Build content with name + description (compact with small gap)
         let mut item_content = div()
+            .when(self.stale_text, |words| {
+                words.opacity(crate::theme::opacity::OPACITY_STALE_ROW)
+            })
             .flex_1()
             .min_w(px(0.))
             .overflow_hidden()
@@ -2295,7 +2305,7 @@ pub fn icon_from_png(png_data: &[u8]) -> Option<IconKind> {
 /// Section headers render at 32px, regular items at 40px.
 ///
 /// # Arguments
-/// * `label` - Authored section text; launcher presentation uppercases a derived display copy
+/// * `label` - Authored section text, including its original casing and any acronyms
 /// * `icon` - Optional icon name (lucide icon, e.g., "settings")
 /// * `colors` - ListItemColors for theme-aware styling
 /// * `_is_first` - Reserved for existing call sites; unused because headers no longer draw separators

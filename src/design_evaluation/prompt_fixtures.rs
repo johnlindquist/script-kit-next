@@ -106,6 +106,7 @@ pub(crate) struct DropPromptSeed {
 pub(crate) struct TemplatePromptSeed {
     pub common: PromptSeedCommon,
     pub template: String,
+    pub defaults_owner: Option<String>,
 }
 pub(crate) struct HotkeyPromptSeed {
     pub common: PromptSeedCommon,
@@ -513,13 +514,20 @@ impl ScriptListApp {
                 )
             }
             PromptSeed::Template(seed) => {
-                let prompt = crate::prompts::TemplatePrompt::new(
+                let mut prompt = crate::prompts::TemplatePrompt::new(
                     id.clone(),
                     seed.template,
                     cx.focus_handle(),
                     callback,
                     theme,
                 );
+                if let Some(owner) = seed.defaults_owner {
+                    if let Err(error) =
+                        prompt.attach_defaults(&crate::setup::get_kit_path(), &owner)
+                    {
+                        self.notice_failed(format!("Couldn’t load template defaults: {error}"), cx);
+                    }
+                }
                 (
                     AppView::TemplatePrompt {
                         id,
@@ -1155,6 +1163,23 @@ fn owned_prompt_path(relative: &str) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Install a known script identity for the local Arg fixture. Its file is in
+/// this evaluator's private root and is never executed. Normal SDK entry
+/// supplies this identity from the actual running script.
+pub(super) fn local_script_context(
+    fixture: &str,
+) -> anyhow::Result<Option<crate::actions::ScriptInfo>> {
+    if fixture != "prompt.arg" {
+        return Ok(None);
+    }
+    let path = owned_prompt_path("fixture-choices.ts")?;
+    crate::atomic_file::write_private_atomic(&path, b"// Script Kit owned choice fixture\n")?;
+    Ok(Some(crate::actions::ScriptInfo::new(
+        "Fixture choices",
+        path.to_string_lossy().into_owned(),
+    )))
+}
+
 pub(crate) fn prompt_fixture_seed(
     fixture_id: &str,
     theme: &crate::theme::Theme,
@@ -1205,7 +1230,7 @@ pub(crate) fn prompt_fixture_seed(
             crate::atomic_file::write_private_atomic(&path, b"owned\n")?;
             PromptSeed::Drop(DropPromptSeed { common, placeholder: Some("Drop files".into()), hint: None, owned_files: Some(vec![crate::prompts::DroppedFile { path: path.to_string_lossy().into_owned(), name: "dropped.txt".into(), size: 6 }]) })
         }
-        "prompt.template" => PromptSeed::Template(TemplatePromptSeed { common, template: "Hello {{script_name}}, reply to {{email}}.".into() }),
+        "prompt.template" => PromptSeed::Template(TemplatePromptSeed { common, template: "Hello {{script_name}}, reply to {{email}}.".into(), defaults_owner: Some("owned-evaluator:prompt.template".into()) }),
         "prompt.hotkey" => PromptSeed::Hotkey(HotkeyPromptSeed { common, description: "Capture a local shortcut".into() }),
         "prompt.chat" => PromptSeed::Chat(ChatPromptSeed { common, placeholder: Some("Message the fixture".into()), messages: vec![crate::protocol::ChatPromptMessage::assistant("Ready for a local message.")], hint: None, footer: None, model: None, models: Vec::new(), save_history: false, dismiss: None }),
         "prompt.term" | "prompt.quick-terminal" => {

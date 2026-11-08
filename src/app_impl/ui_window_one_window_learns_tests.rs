@@ -564,7 +564,8 @@ fn a_scripts_hotkey_prompt_records_under_the_input_and_answers_with_the_same_jso
         "a view under the input"
     );
     assert_eq!(opened.header.as_deref(), Some("Press a shortcut"));
-    assert_eq!(opened.titles, ["Waiting for keys…"]);
+    let assignments = "Inspect 1 existing shortcut assignments · Tab";
+    assert_eq!(opened.titles, ["Waiting for keys…", assignments]);
     assert_eq!(opened.label, "Record shortcut");
     assert!(
         !elements.iter().any(|id| {
@@ -574,16 +575,19 @@ fn a_scripts_hotkey_prompt_records_under_the_input_and_answers_with_the_same_jso
         }),
         "no recorder card: {elements:?}"
     );
+    assert!(elements.iter().any(|id| id == "input:filter"));
     assert!(
-        elements
-            .iter()
-            .any(|id| id == crate::one_window::slot_line::SLOT_LINE_ID),
-        "the line above the input stays: {elements:?}"
+        elements.iter().any(|id| id.starts_with("subject-tab:view/")),
+        "the shortcut view keeps the shared context band: {elements:?}"
+    );
+    assert!(
+        !elements.iter().any(|id| id == crate::one_window::slot_line::SLOT_LINE_ID),
+        "no extra status row displaces the input: {elements:?}"
     );
 
-    assert_eq!(partial.titles, ["K"], "one key shows as its keycap");
+    assert_eq!(partial.titles, ["K", assignments], "one key shows as its keycap");
     assert_eq!(partial.label, "Record shortcut");
-    assert_eq!(complete.titles, ["⌘⇧K"]);
+    assert_eq!(complete.titles, ["⌘⇧K", assignments]);
     assert_eq!(complete.label, "Use ⌘⇧K");
 
     assert_eq!(

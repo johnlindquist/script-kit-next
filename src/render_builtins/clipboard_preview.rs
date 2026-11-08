@@ -46,6 +46,7 @@ impl ScriptListApp {
                 let type_label =
                     clipboard_preview_helpers::content_type_label(&entry.content_type).to_string();
                 let pinned_label = if entry.pinned { "Yes" } else { "No" }.to_string();
+                let extras = clipboard_history::entry_extras(&entry.id);
 
                 let info_row = |label: &'static str, value: String| {
                     div()
@@ -78,7 +79,16 @@ impl ScriptListApp {
                             .text_color(rgb(text_secondary))
                             .child("Information"),
                     )
+                    .when_some(extras.label.clone(), |d, label| d.child(info_row("Label", label)))
                     .child(info_row("Type", type_label))
+                    .child(info_row(
+                        "Copied from",
+                        extras
+                            .source_app_name
+                            .clone()
+                            .or(extras.source_app_bundle_id.clone())
+                            .unwrap_or_else(|| "Not recorded".to_string()),
+                    ))
                     .child(info_row(
                         "Copied",
                         format!("{relative_time} \u{00b7} {absolute_time}"),

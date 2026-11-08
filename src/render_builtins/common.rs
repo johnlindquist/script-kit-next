@@ -1397,7 +1397,7 @@ impl ScriptListApp {
     }
 
     pub(crate) fn render_search_input_with_ghost(&self, _cx: &gpui::Context<Self>) -> gpui::Div {
-        gpui::div().w_full().child(self.render_search_input())
+        gpui::div().debug_selector(|| "main-view-editable-words".to_string()).w_full().child(self.render_search_input())
     }
 
     pub(crate) fn render_builtin_main_input_count_label(
@@ -1443,12 +1443,12 @@ impl ScriptListApp {
     pub(crate) fn render_builtin_main_input_header(
         &self,
         trailing: Vec<gpui::AnyElement>,
-        _cx: &mut gpui::Context<Self>,
+        cx: &mut gpui::Context<Self>,
     ) -> crate::components::main_view_chrome::MainViewHeaderChrome {
         let menu_def = self.current_main_menu_theme.def();
-        crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+        crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
             menu_def,
-            self.render_main_view_slot_line(menu_def),
+            self.render_view_band(cx),
             self.render_builtin_main_input_shell(trailing),
         )
     }

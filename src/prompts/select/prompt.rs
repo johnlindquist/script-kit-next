@@ -77,8 +77,9 @@ pub struct SelectPrompt {
     pub choices: Vec<Choice>,
     /// Cached searchable/indexed choice data to reduce refilter work
     pub(super) choice_index: Vec<SelectChoiceIndex>,
-    /// Indices of selected choices
+    /// Indices of marked choices, independent of focus, filtering and review.
     pub selected: HashSet<usize>,
+    pub(super) marked_only: bool,
     /// Visible guidance after a blocked zero-selection submit.
     pub submission_hint: Option<String>,
     /// Filtered choice indices (for display)
@@ -90,6 +91,8 @@ pub struct SelectPrompt {
     pub focused_index: usize,
     /// Currently hovered index in filtered list
     pub hovered_index: Option<usize>,
+    /// After arrow navigation, Space acts on the deliberately targeted row; editing hands it back to the query.
+    pub(super) row_keys: bool,
     /// Filter text
     pub filter_text: String,
     input_revision: u64,
@@ -105,7 +108,7 @@ pub struct SelectPrompt {
     pub design_variant: DesignVariant,
     /// Scroll handle for virtualized choices list
     pub list_scroll_handle: UniformListScrollHandle,
-    pub(crate) header_context: Option<crate::one_window::slot_line::SlotLineView>,
+    pub(crate) header_context: Option<crate::components::subject_tab_bar::ViewBand>,
     pub(crate) disabled_choices: HashSet<usize>,
 }
 impl SelectPrompt {
@@ -130,7 +133,7 @@ impl SelectPrompt {
 
     pub(crate) fn set_header_context(
         &mut self,
-        context: crate::one_window::slot_line::SlotLineView,
+        context: crate::components::subject_tab_bar::ViewBand,
     ) {
         self.header_context = Some(context);
     }
@@ -182,12 +185,14 @@ impl SelectPrompt {
             choices,
             choice_index,
             selected: HashSet::new(),
+            marked_only: false,
             submission_hint: None,
             header_context: None,
             disabled_choices: HashSet::new(),
             filtered_choices,
             filtered_for: String::new(),
             focused_index: 0,
+            row_keys: false,
             hovered_index: None,
             filter_text: String::new(),
             input_revision: 0,
@@ -206,9 +211,12 @@ impl SelectPrompt {
     /// ones too, so only the previous matches are scored again. Backspace and words using
     /// the matcher's operators (`!`, `^`, `$`, `'`, `\`) score every choice.
     fn refilter(&mut self) {
+        self.row_keys = false;
         let trimmed_filter = self.filter_text.trim();
         if trimmed_filter.is_empty() {
-            self.filtered_choices = (0..self.choices.len()).collect();
+            self.filtered_choices = (0..self.choices.len())
+                .filter(|i| !self.marked_only || self.selected.contains(i))
+                .collect();
             self.filtered_for.clear();
             self.set_focused_index(0);
             self.hovered_index = None;
@@ -227,6 +235,7 @@ impl SelectPrompt {
         let mut nucleo = scripts::NucleoCtx::new(trimmed_filter);
         let mut scored_matches: Vec<(usize, u32)> = candidates
             .into_iter()
+            .filter(|i| !self.marked_only || self.selected.contains(i))
             .filter_map(|idx| {
                 score_choice_for_filter(
                     &self.choices[idx],
@@ -266,6 +275,106 @@ impl SelectPrompt {
         cx.notify();
     }
 
+    pub(super) fn space_targets_row(&self) -> bool {
+        self.multiple && (self.filter_text.is_empty() || self.row_keys)
+    }
+    pub(super) fn selection_summary(&self) -> String {
+        if let Some(hint) = &self.submission_hint {
+            return hint.clone();
+        }
+        let toggle = if self.space_targets_row() {
+            "Space"
+        } else {
+            "⌘Space"
+        };
+        let scope = if self.marked_only {
+            "Marked only · "
+        } else {
+            ""
+        };
+        format!("{scope}{} selected · {toggle} to mark", self.selected.len())
+    }
+    fn take_row_keys(&mut self) -> bool {
+        if self.multiple && !self.filter_text.is_empty() && !self.row_keys {
+            self.row_keys = true;
+            self.advance_input_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mark_action_prefix(&self, instance: u64) -> String {
+        format!("select:marks:{instance}:{}:", self.input_revision)
+    }
+
+    pub(crate) fn marked_group_actions(
+        &self,
+        instance: u64,
+    ) -> (String, Vec<crate::actions::Action>) {
+        use crate::actions::{Action, ActionCategory};
+        let count = self.selected.len();
+        let title = format!(
+            "{count} marked {}",
+            if count == 1 { "choice" } else { "choices" }
+        );
+        if !self.multiple {
+            return ("Choices".into(), Vec::new());
+        }
+        let prefix = self.mark_action_prefix(instance);
+        let toggle = if self.marked_only {
+            "Show all choices"
+        } else {
+            "Show only marked choices"
+        };
+        let actions = [
+            ("review", toggle, "Change what is visible without submitting or changing the marks"),
+            ("invert", "Invert marks", "Exchange marked and unmarked choices across the whole list, excluding disabled choices"),
+        ].into_iter().map(|(key, name, description)| {
+            Action::new(format!("{prefix}{key}"), name, Some(description.into()), ActionCategory::ScriptContext)
+                .with_section(&title)
+        }).collect();
+        (title, actions)
+    }
+
+    /// Rebuild from the full source when the group changes; the previous filter
+    /// may have excluded a newly marked item. Keep the same focused choice if possible.
+    fn refresh_marked_scope(&mut self) {
+        let old_index = self.focused_index;
+        let old_choice = self.filtered_choices.get(old_index).copied();
+        self.filtered_for.clear();
+        self.refilter();
+        let index = old_choice
+            .and_then(|i| self.filtered_choices.iter().position(|&j| i == j))
+            .unwrap_or_else(|| old_index.min(self.filtered_choices.len().saturating_sub(1)));
+        self.set_focused_index(index);
+        if !self.filtered_choices.is_empty() {
+            self.list_scroll_handle
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(crate) fn run_marked_group_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.multiple {
+            return false;
+        }
+        let prefix = self.mark_action_prefix(cx.entity_id().as_u64());
+        match id.strip_prefix(&prefix) {
+            Some("review") => self.marked_only = !self.marked_only,
+            Some("invert") => {
+                self.selected = (0..self.choices.len())
+                    .filter(|i| !self.disabled_choices.contains(i) && !self.selected.contains(i))
+                    .collect();
+            }
+            _ => return false,
+        }
+        self.submission_hint = None;
+        self.refresh_marked_scope();
+        self.advance_input_revision();
+        cx.notify();
+        true
+    }
+
     /// Toggle selection of currently focused item
     pub(super) fn toggle_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(&choice_idx) = self.filtered_choices.get(self.focused_index) {
@@ -273,8 +382,12 @@ impl SelectPrompt {
                 return;
             }
             if toggle_choice_selection(&mut self.selected, choice_idx, self.multiple) {
+                self.row_keys = true;
                 self.advance_input_revision();
                 self.submission_hint = None;
+                if self.marked_only {
+                    self.refresh_marked_scope();
+                }
                 cx.notify();
             }
         }
@@ -317,26 +430,28 @@ impl SelectPrompt {
         (self.on_submit)(self.id.clone(), None);
     }
 
-    /// Move focus up
-    pub(super) fn move_up(&mut self, cx: &mut Context<Self>) {
-        if self.focused_index > 0 {
-            self.set_focused_index(self.focused_index - 1);
+    fn move_focus_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let acquired = self.take_row_keys();
+        let next = self
+            .focused_index
+            .saturating_add_signed(delta)
+            .min(self.filtered_choices.len().saturating_sub(1));
+        let moved = next != self.focused_index;
+        if moved {
+            self.set_focused_index(next);
             self.hovered_index = None;
             self.list_scroll_handle
-                .scroll_to_item(self.focused_index, ScrollStrategy::Nearest);
+                .scroll_to_item(next, ScrollStrategy::Nearest);
+        }
+        if moved || acquired {
             cx.notify();
         }
     }
-
-    /// Move focus down
+    pub(super) fn move_up(&mut self, cx: &mut Context<Self>) {
+        self.move_focus_by(-1, cx);
+    }
     pub(super) fn move_down(&mut self, cx: &mut Context<Self>) {
-        if self.focused_index < self.filtered_choices.len().saturating_sub(1) {
-            self.set_focused_index(self.focused_index + 1);
-            self.hovered_index = None;
-            self.list_scroll_handle
-                .scroll_to_item(self.focused_index, ScrollStrategy::Nearest);
-            cx.notify();
-        }
+        self.move_focus_by(1, cx);
     }
 
     /// Handle character input
@@ -378,6 +493,9 @@ impl SelectPrompt {
             limit,
         );
         for element in &mut elements {
+            if self.multiple && element.element_type == crate::protocol::ElementType::List {
+                element.text = Some(self.selection_summary());
+            }
             if let Some(index) = element
                 .index
                 .and_then(|index| self.filtered_choices.get(index))
@@ -405,6 +523,10 @@ impl SelectPrompt {
         toggle_filtered_selection(&mut self.selected, &enabled);
         if !enabled.is_empty() {
             self.advance_input_revision();
+            self.submission_hint = None;
+            if self.marked_only {
+                self.refresh_marked_scope();
+            }
         }
         cx.notify();
     }

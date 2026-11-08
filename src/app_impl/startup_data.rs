@@ -115,6 +115,9 @@ pub(crate) struct OwnedMainSources {
     pub search_gate: Option<Arc<crate::design_evaluation::search_fixtures::SearchGate>>,
     pub brain_hits: Vec<crate::brain::RootBrainSearchHit>,
     pub brain_inbox: Vec<crate::brain::InboxItem>,
+    pub delayed_test_readings: Vec<crate::intent::Plan>,
+    /// Exact synthetic request whose offline response is delayed under the owned evaluator.
+    pub delayed_offline_request: Option<&'static str>,
     pub has_custom_positions: bool,
     pub configure_snap_mode_available: bool,
     pub ghost_context: crate::scripts::search::ghost::GhostContext,
@@ -141,6 +144,8 @@ impl Default for OwnedMainSources {
             search_gate: None,
             brain_hits: Vec::new(),
             brain_inbox: Vec::new(),
+            delayed_test_readings: Vec::new(),
+            delayed_offline_request: None,
             has_custom_positions: false,
             configure_snap_mode_available: false,
             ghost_context: Default::default(),

@@ -495,6 +495,7 @@ impl PromptSearchInputContent {
 
 pub(crate) struct PromptSearchInputChrome {
     content: PromptSearchInputContent,
+    leading: Option<AnyElement>,
     trailing: Vec<AnyElement>,
 }
 
@@ -502,6 +503,7 @@ impl PromptSearchInputChrome {
     #[allow(dead_code)] // Called by binary-only include!-merged Arg/Mini renderers.
     pub(crate) fn entity_backed(input: Input) -> Self {
         Self {
+            leading: None,
             content: PromptSearchInputContent::EntityBacked {
                 input: Box::new(input),
             },
@@ -515,6 +517,7 @@ impl PromptSearchInputChrome {
         placeholder: impl Into<SharedString>,
     ) -> Self {
         Self {
+            leading: None,
             content: PromptSearchInputContent::ControllerOwned {
                 semantic_id,
                 text: text.into(),
@@ -531,6 +534,7 @@ impl PromptSearchInputChrome {
         placeholder: impl Into<SharedString>,
     ) -> Self {
         Self {
+            leading: None,
             content: PromptSearchInputContent::PathPrefix {
                 semantic_id,
                 prefix: prefix.into(),
@@ -539,6 +543,15 @@ impl PromptSearchInputChrome {
             },
             trailing: Vec::new(),
         }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "the binary stages a view’s subject inside the actions input"
+    )]
+    pub(crate) fn with_leading(mut self, leading: Option<AnyElement>) -> Self {
+        self.leading = leading;
+        self
     }
 
     pub(crate) fn with_trailing(mut self, trailing: AnyElement) -> Self {
@@ -651,6 +664,18 @@ pub(crate) fn render_prompt_search_input(
         }
     };
 
+    let body = match chrome.leading {
+        Some(chip) => div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .size_full()
+            .min_w(px(0.))
+            .child(chip)
+            .child(div().flex_1().min_w(px(0.)).child(body))
+            .into_any_element(),
+        None => body,
+    };
     render_main_view_input_shell(
         theme,
         def,
@@ -661,44 +686,13 @@ pub(crate) fn render_prompt_search_input(
     )
 }
 
+/// All mounted main-window headers have one order. A body-owned editor supplies
+/// context in the top zone rather than constructing a second editable field.
 pub(crate) struct MainViewHeaderChrome {
     tab_band: Option<(AnyElement, f32)>,
-    context: Option<AnyElement>,
     input: Option<AnyElement>,
-    padding_x: f32,
-    padding_top: f32,
-    padding_bottom: f32,
-    gap: f32,
-    /// The rule under the input, drawn the window's full width: height, color (0xRRGGBBAA), and
-    /// the space left under it before the list.
-    rule: Option<(f32, u32, f32)>,
 }
-
 impl MainViewHeaderChrome {
-    /// Canonical main-window context + input anatomy. Geometry always comes
-    /// from the active main-menu theme; surfaces only provide the two bodies.
-    pub(crate) fn canonical(def: MainMenuThemeDef, context: AnyElement, input: AnyElement) -> Self {
-        let metrics = main_view_header_metrics(def, Some(def.search.height));
-        let text = crate::theme::get_theme_snapshot().theme.colors.text.primary;
-        Self {
-            tab_band: None,
-            context: Some(context),
-            input: Some(input),
-            padding_x: metrics.padding_x,
-            padding_top: metrics.padding_y,
-            padding_bottom: def.shell.input_gap_below,
-            gap: metrics.gap,
-            rule: Some((
-                def.shell.input_rule_height,
-                (text << 8) | def.shell.divider_alpha,
-                def.shell.input_rule_gap_below,
-            )),
-        }
-    }
-
-    /// The launcher keeps the same total header/scroll inset, but puts the input first and
-    /// joins the 38 pt subject band directly to the first section underneath it.
-    #[allow(dead_code, reason = "the binary launcher installs the subject band")]
     pub(crate) fn tabbed(def: MainMenuThemeDef, band: AnyElement, input: AnyElement) -> Self {
         Self {
             tab_band: Some((
@@ -706,39 +700,13 @@ impl MainViewHeaderChrome {
                 main_view_header_metrics(def, Some(def.search.height)).header_height,
             )),
             input: Some(input),
-            ..Self::hidden()
         }
     }
-
-    /// Intentional context-only anatomy for surfaces whose editable control
-    /// lives in the main body (for example Day Page and root-owned prompts).
-    pub(crate) fn context_only(def: MainMenuThemeDef, context: AnyElement) -> Self {
-        let metrics = main_view_header_metrics(def, None);
-        Self {
-            tab_band: None,
-            context: Some(context),
-            input: None,
-            padding_x: metrics.padding_x,
-            padding_top: metrics.padding_y,
-            padding_bottom: metrics.padding_y,
-            gap: metrics.gap,
-            rule: None,
-        }
-    }
-
-    /// Placeholder accepted only by `render_main_view_chrome_without_header`;
-    /// the header is not mounted, so it reserves no geometry.
-    #[allow(dead_code)] // Binary-only Permissions renderer consumes this constructor.
+    #[allow(dead_code)]
     pub(crate) fn hidden() -> Self {
         Self {
             tab_band: None,
-            context: None,
             input: None,
-            padding_x: 0.0,
-            padding_top: 0.0,
-            padding_bottom: 0.0,
-            gap: 0.0,
-            rule: None,
         }
     }
 }
@@ -764,33 +732,30 @@ pub(crate) fn main_view_header_metrics(
     input_height: Option<f32>,
 ) -> MainViewHeaderMetrics {
     let shell = def.shell;
-    let context_height = def.slot_line.height_px;
     let input_height = input_height.map(|height| height.max(def.search.height));
-    let input_y = shell.header_padding_y + context_height + shell.header_gap;
-    // With an input, the band under it is the gap, the rule, and the space before the list;
-    // a context-only header closes with the same padding it opened with.
-    let header_height = shell.header_padding_y
-        + context_height
-        + input_height
-            .map(|height| {
-                shell.header_gap
-                    + height
-                    + shell.input_gap_below
-                    + shell.input_rule_height
-                    + shell.input_rule_gap_below
-            })
-            .unwrap_or(shell.header_padding_y);
-
+    let top = input_height.unwrap_or(def.search.height);
+    // Preserve the theme's settled total reserve. No separate rule or status
+    // line is mounted above the input. The strip fills the full header width.
+    let context_height = sk_one_window::contract::app::CONTEXT_TAB_PX;
+    let header_height = (shell.header_padding_y
+        + def.slot_line.height_px
+        + shell.header_gap
+        + top
+        + shell.input_gap_below
+        + shell.input_rule_height
+        + shell.input_rule_gap_below)
+        .max(top + context_height);
+    let context_y = header_height - context_height;
     MainViewHeaderMetrics {
         header_height,
-        padding_x: shell.header_padding_x,
-        padding_y: shell.header_padding_y,
-        gap: shell.header_gap,
-        context_x: shell.header_padding_x - def.header_info_bar.context_edge_outset_x,
-        context_y: shell.header_padding_y,
+        padding_x: 0.,
+        padding_y: 0.,
+        gap: 0.,
+        context_x: 0.,
+        context_y,
         context_height,
-        input_x: shell.header_padding_x,
-        input_y,
+        input_x: 0.,
+        input_y: (context_y - top) / 2.,
         input_height,
     }
 }
@@ -984,6 +949,13 @@ fn render_main_view_chrome_with_options(
     } = chrome;
     match header_placement {
         MainViewHeaderPlacement::Flow => {
+            // Use the active tab's translucent wash on its own panel, without
+            // adding a layout row or painting a second material. The overlaid
+            // launcher already paints its subject group in the row renderer.
+            let panel = header
+                .tab_band
+                .is_some()
+                .then(|| crate::components::subject_tab_bar::panel_color(theme));
             root = root.child(render_main_view_header_with_context_outset(
                 header,
                 def.header_info_bar.context_edge_outset_x,
@@ -1000,6 +972,7 @@ fn render_main_view_chrome_with_options(
                 def,
                 main,
                 include_main_bottom_inset,
+                panel,
             ));
         }
         MainViewHeaderPlacement::Overlay => {
@@ -1034,6 +1007,7 @@ fn render_main_view_chrome_with_options(
                 def,
                 main,
                 include_main_bottom_inset,
+                None,
             ));
         }
     }
@@ -1051,7 +1025,7 @@ fn render_main_view_chrome_with_options(
 
 pub(crate) fn render_main_view_header_with_context_outset(
     chrome: MainViewHeaderChrome,
-    context_edge_outset_x: f32,
+    _context_edge_outset_x: f32,
 ) -> AnyElement {
     if let Some((band, height)) = chrome.tab_band {
         return div()
@@ -1079,57 +1053,7 @@ pub(crate) fn render_main_view_header_with_context_outset(
             )
             .into_any_element();
     }
-    let mut header = div()
-        .id(MAIN_VIEW_HEADER_ID)
-        .debug_selector(|| MAIN_VIEW_HEADER_ID.to_string())
-        .relative()
-        .w_full()
-        .px(px(chrome.padding_x))
-        .pt(px(chrome.padding_top))
-        .pb(px(chrome.padding_bottom
-            + chrome
-                .rule
-                .map(|(height, _, below)| height + below)
-                .unwrap_or(0.0)))
-        .min_h(px(crate::panel::HEADER_BUTTON_HEIGHT))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(chrome.gap));
-
-    if let Some(context) = chrome.context {
-        header = header.child(div().w_full().mx(px(-context_edge_outset_x)).child(context));
-    }
-
-    if let Some(input) = chrome.input {
-        header = header.child(input);
-    }
-
-    if let Some((height, color, below)) = chrome.rule {
-        header = header.child(
-            div()
-                .id(MAIN_VIEW_HEADER_DIVIDER_ID)
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(below))
-                .h(px(height))
-                .bg(rgba(color)),
-        );
-    }
-
-    header.into_any_element()
-}
-
-#[allow(dead_code)] // Used by the binary target through include!-merged render code.
-pub(crate) fn render_main_view_context_header(
-    def: MainMenuThemeDef,
-    context: AnyElement,
-) -> AnyElement {
-    render_main_view_header_with_context_outset(
-        MainViewHeaderChrome::context_only(def, context),
-        def.header_info_bar.context_edge_outset_x,
-    )
+    div().h(px(0.)).into_any_element()
 }
 
 #[allow(dead_code)]
@@ -1562,15 +1486,35 @@ pub(crate) fn render_main_view_header_divider(
 
 #[allow(dead_code)]
 pub(crate) fn render_main_view_main_slot(def: MainMenuThemeDef, main: AnyElement) -> AnyElement {
-    render_main_view_main_slot_with_bottom_inset(def, main, true)
+    render_main_view_main_slot_with_bottom_inset(def, main, true, None)
+}
+
+/// Interior of a tab panel whose first child may paint its own surface
+/// (a selected choice, form or editor). Keep the panel visible around it.
+/// A flow shell already paints the panel; pass a theme only when this
+/// container owns that fill. Neither path adds a second glass material.
+pub(crate) fn tab_panel_control_container(paint: Option<&crate::theme::Theme>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_hidden()
+        .pt(px(crate::ui::chrome::LIQUID_GLASS_DENSE_GAP_PX))
+        .when_some(paint, |panel, theme| {
+            panel.bg(crate::components::subject_tab_bar::panel_color(theme))
+        })
 }
 
 fn render_main_view_main_slot_with_bottom_inset(
     def: MainMenuThemeDef,
     main: AnyElement,
     include_bottom_inset: bool,
+    panel: Option<gpui::Rgba>,
 ) -> AnyElement {
     div()
+        .when_some(panel, |slot, fill| slot.bg(fill))
         .id(MAIN_VIEW_MAIN_ID)
         .debug_selector(|| MAIN_VIEW_MAIN_ID.to_string())
         .flex_1()
@@ -1618,7 +1562,7 @@ fn render_main_view_overlay_main_slot(
                         .flex()
                         .flex_col()
                         .child(render_main_view_main_slot_with_bottom_inset(
-                            def, main, false,
+                            def, main, false, None,
                         )),
                 ),
         )

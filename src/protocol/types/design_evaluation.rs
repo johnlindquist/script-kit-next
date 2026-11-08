@@ -282,6 +282,28 @@ pub enum OneWindowFixtureCommand {
         words: String,
     },
     ShortcutOutside {},
+    /// Native menu on an owned main thread, never registered with the system status bar.
+    DetachedTray {
+        title: Option<String>,
+        expected_menu: Option<String>,
+    },
+    /// Pass synthetic text through the saved-snippet parser and matcher, with no event monitor, native input, or clipboard.
+    CheckSnippet {
+        fragments: Vec<String>,
+    },
+    /// Deliver only the four printable keys c/h/a/t to the owned cold launcher
+    /// through real GPUI dispatch. Supported monotonic cadences: 30, 60, 120 ms.
+    TypeChatAtCadence {
+        interval_ms: u16,
+    },
+    /// Complete the synthetic cold catalogue; never discover or launch desktop apps.
+    FinishAppIndex {},
+    ObserveUnchangedPermissionRequest {},
+    ReportScriptFailure {},
+    /// Replace one owned detector observation. This never requests or changes OS permissions.
+    ObserveAccessibility {
+        granted: bool,
+    },
     /// Starts the voice session "Start Dictation to Agent Chat/Notes" starts; the typed words
     /// stand in for the heard ones because evaluation never opens a microphone.
     TalkTo {

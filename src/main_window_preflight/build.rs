@@ -321,7 +321,7 @@ fn visible_result_receipts(app: &crate::ScriptListApp) -> Vec<MainWindowPrefligh
                 grouped_index: row.grouped_index,
                 stable_key: Some(row.stable_key.clone()),
                 role: MainWindowPreflightResultRole::Primary,
-                action_kind: MainWindowPreflightActionKind::CopyCalculator,
+                action_kind: MainWindowPreflightActionKind::ShowCalculatorAnswer,
                 type_label: "Calculator".to_string(),
                 source_name: None,
                 description: None,
@@ -471,8 +471,8 @@ fn build_enter_action(
             .eligibility
             .activatable
             .then(|| MainWindowPreflightAction {
-                kind: MainWindowPreflightActionKind::CopyCalculator,
-                label: "Copy".to_string(),
+                kind: MainWindowPreflightActionKind::ShowCalculatorAnswer,
+                label: app.main_window_primary_action_label(),
                 subject: result.formatted.clone(),
                 type_label: "Calculator".to_string(),
                 source_name: None,

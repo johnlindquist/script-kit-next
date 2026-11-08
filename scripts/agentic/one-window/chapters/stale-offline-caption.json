@@ -1,0 +1,16 @@
+[
+  {
+    "name": "offline-current",
+    "type": "slack",
+    "waitMs": 1200
+  },
+  {
+    "name": "trailing-space",
+    "append": " ",
+    "waitMs": 0
+  },
+  {
+    "name": "fresh-without-repress",
+    "waitMs": 2300
+  }
+]

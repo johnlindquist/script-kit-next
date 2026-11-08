@@ -678,17 +678,11 @@ fn clipboard_copy_always_second() {
 }
 
 #[test]
-fn clipboard_image_has_more_actions_than_text() {
+fn clipboard_image_and_text_offer_type_specific_commands() {
     let text = make_text_entry(false, None);
     let image = make_image_entry(false);
-    let text_count = get_clipboard_history_context_actions(&text).len();
-    let image_count = get_clipboard_history_context_actions(&image).len();
-    assert!(
-        image_count > text_count,
-        "Image({}) should have more actions than text({})",
-        image_count,
-        text_count
-    );
+    crate::actions::clipboard_inventory::assert_standard_actions(&text);
+    crate::actions::clipboard_inventory::assert_standard_actions(&image);
 }
 
 // =========================================================================

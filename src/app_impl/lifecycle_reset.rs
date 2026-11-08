@@ -655,6 +655,8 @@ impl ScriptListApp {
     ///
     /// This implements the "ESC clears filter first" UX pattern that matches the main menu behavior.
     pub(crate) fn clear_builtin_view_filter(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(&self.current_view,AppView::NotesBrowseView{search} if search.topic.is_some()){return false;}
+        if self.dismiss_notebook_sheet(cx) { return true; }
         let cleared = match &self.current_view {
             AppView::ClipboardHistoryView { filter, .. } if !filter.is_empty() => {
                 Some("ClipboardHistory filter")
@@ -698,6 +700,9 @@ impl ScriptListApp {
                 Some("ScriptTemplateCatalog filter")
             }
             AppView::TipsView { filter, .. } if !filter.is_empty() => Some("Tips filter"),
+            AppView::SdkReferenceView { filter, .. } if !filter.is_empty() => {
+                Some("SDK reference filter")
+            }
             AppView::FileSearchView { query, .. } if !query.is_empty() => Some("FileSearch query"),
             _ => None,
         };
@@ -830,6 +835,13 @@ impl ScriptListApp {
             } => {
                 Self::clear_builtin_query_state(filter, selected_index);
             }
+            AppView::SdkReferenceView {
+                filter,
+                selected_index,
+                ..
+            } => {
+                Self::clear_builtin_query_state(filter, selected_index);
+            }
             AppView::TipsView {
                 filter,
                 selected_index,
@@ -915,6 +927,7 @@ impl ScriptListApp {
     ///
     /// This provides consistent UX: pressing ESC always "goes back" one step.
     pub(crate) fn go_back_or_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_notebook_topic(window,cx)||self.dismiss_notebook_sheet(cx) { return; }
         if !self.cancel_prompt_before_close(cx) {
             return;
         }
@@ -933,8 +946,10 @@ impl ScriptListApp {
             );
             // Stop process manager refresh if it was running
             self.stop_process_manager_refresh();
-            // Return to the mini main menu
-            self.reset_to_script_list(cx);
+            // Navigation is not a new presentation: a visible round trip
+            // keeps its mode. Fresh and hidden resets still start in Mini.
+            let mode = self.one_window_host.return_mode.take().unwrap_or(self.main_window_mode);
+            self.reset_to_script_list_impl(mode, cx);
             // Reset the flag since we're now in main menu
             self.opened_from_main_menu = false;
 
@@ -961,11 +976,13 @@ impl ScriptListApp {
 
     pub(crate) fn mark_opened_from_main_menu(&mut self, reason: &'static str) {
         logging::log("NAV", &format!("launch_origin=main_menu reason={reason}"));
+        self.one_window_host.return_mode.get_or_insert(self.main_window_mode);
         self.opened_from_main_menu = true;
     }
 
     pub(crate) fn mark_opened_directly(&mut self, reason: &'static str) {
         logging::log("NAV", &format!("launch_origin=direct reason={reason}"));
+        self.one_window_host.return_mode = None;
         self.opened_from_main_menu = false;
     }
 

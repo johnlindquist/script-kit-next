@@ -4,9 +4,9 @@
 Grades every step a one-window-frames.ts run wrote against the one-window targets and prints a
 markdown table. Exit 1 when any hard target fails.
 
-Hard targets per step: the input never moves (inputDy 0), the line above the input is present and
-34 pt, never moves and nothing else is drawn above it (a view that draws no main input, like a terminal,
-still keeps the line in place), the main list always leads with a 28 pt header (a card drawn in
+Hard targets per step: the input never moves (inputDy 0), the 38 pt strip stays below the
+input and meets the header's bottom edge. Exactly one painted tab is selected. A body-owned
+editor still needs the strip. The main list always leads with a 28 pt header (a card drawn in
 its place fails) and one of its rows is highlighted, rows are 44 pt,
 every row draws words right of its tile (an empty place in the list fails), the selected row has no fill (its color is the backdrop's, read from the strip above it), no left bar, no row keycaps, the focused tile is 24 pt, no popup
 window opened, and the input draws all of its text (ink reaches at least 4.5 pt per character, up to
@@ -229,9 +229,12 @@ def main():
         sys.exit(1)
     anchored = [m for m in steps if m.get("input")]
     y0 = anchored[0]["input"]["y"] if anchored else None
-    line_y0 = None
+    strip_geometry = None
+    launcher_height = None
     rows, hard = [], 0
-    labels, prev_text = [], ""
+    from trajectory import load_histories, reversals
+    histories = load_histories(d, steps)
+    temporal_failures = reversals(histories)
     for m in steps:
         name = m["step"]["name"]
         fails, notes = [], []
@@ -253,14 +256,40 @@ def main():
         else:
             dy, slot, others = None, layout_slot(m), []
             notes.append("no main input")
-        if not slot:
-            fails.append("no slot line")
-        elif abs(slot["h"] - 34) > 0.5:
-            fails.append(f"slot {slot['h']}")
-        if slot and slot.get("y") is not None:
-            line_y0 = slot["y"] if line_y0 is None else line_y0
-            if abs(slot["y"] - line_y0) > 0.5:
-                fails.append(f"line moved {slot['y'] - line_y0:g}")
+        capture_path = os.path.join(d, m['_file'][:-5] + '.capture.json')
+        with open(capture_path) as f:
+            capture = json.load(f)
+        painted = {c['name']: c['bounds'] for c in capture['layout']['components']
+                   if c.get('measurementProvenance') == 'paint-time'
+                   and (c.get('visibleBounds') or {}).get('height', 0) > 0}
+        strip = painted.get('subject-tab-bar')
+        shell = painted.get('main-view-input-shell')
+        head = painted.get('main-view-header')
+        if not strip:
+            fails.append('no painted tab strip')
+        else:
+            here = (strip['y'], strip['height'])
+            strip_geometry = here if strip_geometry is None else strip_geometry
+            if here != strip_geometry or strip['height'] != 38:
+                fails.append(f'tab strip moved or resized: {here} (origin {strip_geometry})')
+            if not head or abs(strip['y'] + strip['height'] - head['y'] - head['height']) > 0.5:
+                fails.append('tab strip detached from header edge')
+            if shell and shell['y'] + shell['height'] > strip['y'] + 0.5:
+                fails.append('input is not above tab strip')
+            tabs = [e for e in capture['elements']['elements'] if e.get('role') == 'tab']
+            if len([tab for tab in tabs if tab.get('selected')]) != 1:
+                fails.append('expected exactly one selected tab')
+            if any(tab['semanticId'] not in painted for tab in tabs):
+                fails.append('tab semantics without a painted control')
+        # SDK prompts may size once on open. Built-in lists in the same window do not.
+        if capture['state']['targetIdentity']['appViewVariant'] in ('ScriptList','ClipboardHistoryView','FileSearchView'):
+            height = m.get('windowHeight')
+            if height is None or height <= 0:
+                fails.append('no measured window height')
+            elif launcher_height is None:
+                launcher_height = height
+            elif height != launcher_height:
+                fails.append(f'list window resized: {launcher_height} → {height}')
         known_above = [n for n in others if n in known]
         others = [n for n in others if n not in known]
         if others:
@@ -276,7 +305,17 @@ def main():
         if not fh and not fr and on_main_list(m):
             fails.append("list without a header")
         if fr and not view and not m.get("selectedRow"):
-            fails.append("rows with none highlighted")
+            obs = capture['state'].get('searchObservation') or {}
+            # An empty source selector intentionally offers no implicit choice.
+            # Only accept it with an explicit per-step no-authority expectation
+            # and agreement from both the committed row and semantic collector.
+            expected_unarmed = (expected.get(name) or {}).get('selectionArmed') is False
+            committed = obs.get('committedRows') or []
+            no_choices = (committed and fr['semanticId'] in {r['semanticId'] for r in committed}
+                          and all(r.get('selectable') is False and r.get('activatable') is False for r in committed))
+            unselected = obs.get('selectedSemanticId') is None and capture['elements'].get('selectedSemanticId') is None
+            if not (unselected and (no_choices or (expected_unarmed and obs.get('selectionArmed') is False))):
+                fails.append("rows with none highlighted")
         if fh and abs(fh["h"] - 28) > 0.5:
             fails.append(f"header {fh['h']}")
         if fr and abs(fr["h"] - 44) > 0.5:
@@ -326,7 +365,28 @@ def main():
             fails.append(f"input text cut at {reach:.0f} pt of {len(text)} chars")
         label = enter_label(m)
         line = slot_words(m)
-        now = {"header": fh and fh.get("text"), "enter": label, "view": view_name(m)}
+        current = capture['state']['oneWindow']
+        active_tab = next((e.get('text') for e in capture['elements']['elements'] if e.get('role') == 'tab' and e.get('selected')), None)
+        now = {"header": fh and fh.get("text"), "enter": label, "view": view_name(m),
+               "activeTab": active_tab, "surface": capture['state']['targetIdentity']['appViewVariant'],
+               "parts": current.get('chatStagedPartCount') or 0, "enterId": (current.get('enter') or {}).get('id'),
+               "selectionArmed": (capture['state'].get('searchObservation') or {}).get('selectionArmed')}
+        if any(k in (expected.get(name) or {}) for k in ("returnBlock", "footerRunEnabled", "semanticRunEnabled", "runCaption")):
+            # Require the actual capsule and its projected control, not just a reducer label.
+            footer = next((b for b in capture['state']['activeFooter']['buttons'] if b.get('action') == 'run'), None)
+            element = next((e for e in capture['elements']['elements'] if e.get('semanticId') == 'footer-action:run'), None)
+            if footer is None or element is None or not current.get('enter'):
+                fails.append('missing Return target, footer button or projected control')
+            else:
+                now.update(returnBlock=current['enter'].get('blocked'), runCaption=footer.get('label'), footerRunEnabled=footer.get('enabled'),
+                           semanticRunEnabled=element.get('selectable'))
+                if footer.get('actionDisabled') != element.get('statusKind'):
+                    fails.append('Return disabled reason differs between capsule and projection')
+        if "firstReading" in (expected.get(name) or {}):
+            first = (current.get("jevRows") or [{}])[0]
+            now["firstReading"] = ("stale" if first["stale"] else "fresh") if first.get("key") else "empty"
+        if "lastRunKey" in (expected.get(name) or {}):
+            now["lastRunKey"] = (current["lastRun"] or {}).get("key")
         if "input" in (expected.get(name) or {}):
             now["input"] = text
         if "lineTitle" in (expected.get(name) or {}):
@@ -338,29 +398,25 @@ def main():
                 fails.append(f"changed {k}: “{want}” → “{now.get(k)}”")
         if expect_path and name not in expected:
             notes.append("no expectation")
-        if prev_text and text.startswith(prev_text) and len(text) > len(prev_text):
-            if label in [l for l in labels[:-1] if l != labels[-1]]:
-                fails.append(f"↵ returned to “{label}”")
-        elif not text.startswith(prev_text):
-            labels = []
-        labels.append(label)
-        prev_text = text
+        # A later pixel chunk can replay a different provider schedule. Fail any
+        # reversal in an observed lifetime, including in its non-image prefix.
+        fails.extend(reason for index, reason in temporal_failures if index == m['index'])
         hard += bool(fails)
         rows.append({
             "step": name, "text": text, "inputY": (m.get("input") or {}).get("y"), "inputDy": dy,
-            "slot": slot and slot["h"], "header": fh and fh["h"], "headerText": fh and fh.get("text"),
+            "slot": slot and slot["h"], "tabStrip": strip and strip["height"], "header": fh and fh["h"], "headerText": fh and fh.get("text"),
             "row": fr and fr["h"], "fill": fill, "bar": bool(m.get("leftEdgeBar")),
             "keycaps": m.get("rowKeycaps"), "tile": icon and f"{icon['w']:g}", "tileRgb": band,
             "tileYellow": bool(icon and near_tile(band, backdrop)), "backdrop": backdrop, "enter": label,
             "windowH": m.get("windowHeight"), "popups": len(m.get("popups") or []), "fails": fails,
             "notes": notes, "line": line, "tail": tail,
         })
-    print("| step | text | inputDy | slot | line | header | row | fill α | bar | keycaps | tile | ↵ | window h | under rows | result |")
+    print("| step | text | inputDy | tabs | notice | header | row | fill α | bar | keycaps | tile | ↵ | window h | under rows | result |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         tile = f"{r['tile']} {'yellow' if r['tileYellow'] else r['tileRgb']}" if r["tile"] else "—"
         head = f"{r['header']:g} {r['headerText'] or ''}".strip() if r["header"] else "—"
-        print(f"| {r['step']} | {r['text'][:28]} | {'—' if r['inputDy'] is None else format(r['inputDy'], 'g')} | {r['slot'] or '—'} | {(r['line'] or '—')[:32]} | {head[:34]} | {r['row'] or '—'} | "
+        print(f"| {r['step']} | {r['text'][:28]} | {'—' if r['inputDy'] is None else format(r['inputDy'], 'g')} | {r['tabStrip'] or '—'} | {(r['line'] or '—')[:32]} | {head[:34]} | {r['row'] or '—'} | "
               f"{r['fill'] if r['fill'] is not None else '—'} | {'yes' if r['bar'] else 'no'} | {r['keycaps']} | {tile} | "
               f"{(r['enter'] or '—')[:40]} | {r['windowH']} | {'—' if r['tail'] is None else format(r['tail'], 'g')} | {'PASS' if not r['fails'] else 'FAIL: ' + '; '.join(r['fails'])}{' (' + '; '.join(r['notes']) + ')' if r['notes'] else ''} |")
     print(f"\n{len(rows) - hard} of {len(rows)} steps meet every target")

@@ -29,6 +29,10 @@ pub enum TabsEvent {
     /// Explicit paste can reach a copy even when not offered passively.
     Paste(TabSource),
     Pick(String),
+    /// Keep a text subject as its own tab across later openings, until let go.
+    Keep(TabSource),
+    /// Let go of the kept subject.
+    Unkeep,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +43,16 @@ pub struct SubjectPage {
     first: Option<&'static str>,
 }
 impl SubjectPage {
+    /// A view supplies a subject that it actually owns (e.g. a note id, script
+    /// location or attachment). It isn't a fresh paste or an AX observation.
+    pub fn for_view(id: String, source: TabSource, now: Ms) -> Self {
+        Self {
+            id,
+            source: Arc::new(source),
+            observed: now,
+            first: None,
+        }
+    }
     pub fn age(&self, now: Ms) -> Ms {
         self.source
             .age_ms
@@ -53,31 +67,202 @@ impl SubjectPage {
             _ => format!("{}d", s / 86400),
         }
     }
-    /// A local, explicitly scoped chat draft; no selected or copied text goes into a
-    /// classifier request. Non-referential launcher searches keep their normal matches.
+    /// The words asked of the subject: a local rule, so no selected or copied text goes into a
+    /// classifier request. An instruction leads with a verb that works on text and either names
+    /// the subject ("translate this") or, for selected or copied text, leaves its object out
+    /// ("translate to French", "summarize"). Searches that name their own object ("translate
+    /// hello to French") keep their normal matches.
     pub fn reading(&self, text: &str) -> Option<Row> {
+        const VERBS: &[&str] = &[
+            "explain",
+            "summarize",
+            "summarise",
+            "rewrite",
+            "translate",
+            "ask",
+            "fix",
+            "proofread",
+            "shorten",
+            "simplify",
+            "improve",
+            "reword",
+            "rephrase",
+            "correct",
+            "polish",
+            "condense",
+            "expand",
+            "define",
+            "reply",
+            "respond",
+            "answer",
+            "edit",
+        ];
+        const NAMES_IT: &[&str] = &[
+            "this",
+            "it",
+            "that",
+            "these",
+            "them",
+            "selection",
+            "selected",
+            "clipboard",
+            "copied",
+        ];
+        const LEAVES_IT_OUT: &[&str] = &[
+            "to", "into", "in", "as", "for", "like", "from", "with", "so", "and", "please",
+            "briefly",
+        ];
         let words: Vec<_> = text
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .map(str::to_ascii_lowercase)
+            .skip_while(|w| w == "please")
             .collect();
-        let verb = words.first()?.as_str();
-        if !matches!(
-            verb,
-            "explain" | "summarize" | "rewrite" | "translate" | "ask"
-        ) || !words.iter().any(|w| matches!(w.as_str(), "this" | "it"))
+        let text_subject = matches!(
+            self.source.subject.kind,
+            SubjectKind::Selection | SubjectKind::Clipboard
+        );
+        let phrase = words.join(" ");
+        if let Some(tool) = crate::quick_text::Tool::request(&phrase).filter(|_| text_subject) {
+            return Some(
+                Row::new(
+                    format!("subject/{}/{}", self.id, tool.key()),
+                    format!("{} · {}", tool.title(), self.source.label),
+                )
+                .with_sub(tool.detail())
+                .with_icon("type")
+                .with_enter_label("Preview result"),
+            );
+        }
+        if let Some(action) =
+            crate::quick_lines::LineAction::request(&phrase).filter(|_| text_subject)
         {
+            return Some(
+                Row::new(
+                    format!("subject/{}/{}", self.id, action.key()),
+                    format!("{} · {}", action.title(), self.source.label),
+                )
+                .with_sub(action.hint())
+                .with_icon("text")
+                .with_enter_label("Preview lines"),
+            );
+        }
+        if text_subject
+            && matches!(
+                phrase.as_str(),
+                "title case" | "title case this" | "make this title case" | "convert to title case"
+            )
+        {
+            return Some(
+                Row::new(
+                    format!("subject/{}/title-case", self.id),
+                    format!("Title case · {}", self.source.label),
+                )
+                .with_sub("Capitalize each word locally; the original text stays unchanged")
+                .with_icon("type")
+                .with_enter_label("Preview title case"),
+            );
+        }
+        if text_subject
+            && matches!(
+                phrase.as_str(),
+                "word count" | "count words" | "count these words" | "how many words"
+            )
+        {
+            return Some(
+                Row::new(
+                    format!("subject/{}/word-count", self.id),
+                    format!("Word count · {}", self.source.label),
+                )
+                .with_sub(crate::quick_tools::word_count_label(&self.source.body))
+                .with_icon("type")
+                .with_enter_label("Show word count"),
+            );
+        }
+        let verb = words.first()?.as_str();
+        let object = words.get(1).map(String::as_str);
+        let names_it = words.iter().any(|w| NAMES_IT.contains(&w.as_str()));
+        // General verbs aren't text actions by themselves (e.g. "Make Coffee").
+        // Only use them when their direct object points at the current subject.
+        let transforms_it =
+            matches!(verb, "make" | "turn") && object.is_some_and(|word| NAMES_IT.contains(&word));
+        if !transforms_it && !VERBS.contains(&verb) {
+            return None;
+        }
+        let leaves_it_out = words
+            .get(1)
+            .is_none_or(|next| LEAVES_IT_OUT.contains(&next.as_str()));
+        let edits_text = verb == "fix"
+            && match &words[1..] {
+                [what] => matches!(what.as_str(), "grammar" | "spelling" | "punctuation"),
+                [the, what] if the == "the" => {
+                    matches!(what.as_str(), "grammar" | "spelling" | "punctuation")
+                }
+                _ => false,
+            };
+        if !names_it && !(text_subject && (leaves_it_out || edits_text)) {
             return None;
         }
         Some(
             Row::new(
                 format!("subject/{}/ask-words", self.id),
-                format!("{} · {}", text, self.source.label),
+                format!("{} · {}", text.trim(), self.source.label),
             )
-            .with_sub("Open a chat with this subject")
+            .with_sub("Ask the model with this subject")
             .with_icon("sparkles")
-            .with_enter_label("Open chat"),
+            .with_enter_label("Ask the model"),
         )
+    }
+    /// A question typed with selected or copied text in view ("Which season", "who wrote
+    /// this?") offers to ask it about that text, shown with the text it would carry. It never
+    /// leads: the typed words keep their own matches first.
+    pub fn question(&self, text: &str) -> Option<Row> {
+        const ASKS: &[&str] = &[
+            "which", "what", "whats", "who", "whose", "when", "where", "why", "how", "is", "are",
+            "does", "do", "did", "can", "could", "should", "would", "will", "was", "were",
+        ];
+        if !matches!(
+            self.source.subject.kind,
+            SubjectKind::Selection | SubjectKind::Clipboard
+        ) || self.reading(text).is_some()
+        {
+            return None;
+        }
+        let trimmed = text.trim();
+        let mut words = trimmed
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty());
+        let first = words.next()?.to_ascii_lowercase();
+        let more = words.next().is_some();
+        if !(ASKS.contains(&first.as_str()) && more || trimmed.ends_with('?') && more) {
+            return None;
+        }
+        Some(
+            Row::new(
+                format!("subject/{}/ask-question", self.id),
+                format!("{trimmed} · about “{}”", self.panel_title()),
+            )
+            .with_sub(format!(
+                "Ask the model about the {}",
+                self.source.label.to_lowercase()
+            ))
+            .with_icon("sparkles")
+            .with_enter_label("Ask the model"),
+        )
+    }
+    /// A multiline source lives in its original body; the fixed-height panel has one header line.
+    pub fn panel_title(&self) -> String {
+        let title = &self.source.subject.title;
+        if title.contains(['\r', '\n']) {
+            let first = title
+                .lines()
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or("Text");
+            format!("{first} …")
+        } else {
+            title.clone()
+        }
     }
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = self.source.rows.clone();
@@ -89,13 +274,15 @@ impl SubjectPage {
         }
         for (i, row) in rows.iter_mut().enumerate() {
             row.key = format!("subject/{}/{}", self.id, row.key);
-            row.head = (i == 0).then(|| self.source.subject.title.clone());
+            row.head = (i == 0).then(|| self.panel_title());
         }
         rows
     }
 }
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tabs {
+    /// Paint order is not a deliberate pick or extra clipboard permission.
+    displayed: Vec<SubjectPage>,
     personal: crate::personal::LauncherRules,
     pub enabled: bool,
     serial: u64,
@@ -106,8 +293,36 @@ pub(super) struct Tabs {
     seen: Vec<String>,
     previous: Vec<SubjectPage>,
     ignored_copy: Option<String>,
+    /// The typed words go without the subject (Shift-Tab while typing). Cleared with the words.
+    left_out: bool,
+    /// A text subject the user chose to keep; it stays a tab across later openings.
+    kept: Option<SubjectPage>,
 }
 impl Tabs {
+    fn retain_displayed(&self, mut live: Vec<SubjectPage>, now: Ms) -> Vec<SubjectPage> {
+        let mut ordered = Vec::with_capacity(live.len());
+        let kept = self.kept.as_ref().map(|k| k.id.as_str());
+        for shown in self
+            .displayed
+            .iter()
+            .filter(|p| Some(p.id.as_str()) != kept)
+        {
+            let kind = shown.source.subject.kind;
+            if let Some(i) = live.iter().position(|p| p.source.subject.kind == kind) {
+                let current = live.remove(i);
+                let still_approved = kind != SubjectKind::Clipboard
+                    || ((shown.age(now) < COPY_FRESH_MS || self.pick.as_ref() == Some(&shown.id))
+                        && self.ignored_copy.as_ref() != Some(&shown.id));
+                ordered.push(if still_approved {
+                    shown.clone()
+                } else {
+                    current
+                });
+            }
+        }
+        ordered.extend(live);
+        ordered
+    }
     fn put(&mut self, now: Ms, s: TabSource) -> String {
         let kind = s.subject.kind;
         if let Some(page) = self.live.iter().find(|p| {
@@ -161,8 +376,10 @@ impl OneWindow {
             && self.staged.is_none()
             && !self.away
     }
-    pub fn subject_pages(&self) -> Vec<SubjectPage> {
-        if !self.tabs_visible() {
+    /// The same approved show-time snapshots, including expiry and deduplication. A view
+    /// never queries the pasteboard or Accessibility just to present its context tabs.
+    pub fn carried_subjects(&self) -> Vec<SubjectPage> {
+        if !self.tabs.enabled || self.away {
             return Vec::new();
         }
         let selection = self
@@ -183,6 +400,13 @@ impl OneWindow {
             })
             .cloned()
             .collect();
+        if let Some(kept) = self.tabs.kept.as_ref().filter(|k| {
+            !pages.iter().any(|p| {
+                p.source.subject.kind == k.source.subject.kind && p.source.body == k.source.body
+            })
+        }) {
+            pages.push(kept.clone());
+        }
         for page in &mut pages {
             page.first = self.tabs.personal.first(page.source.subject.kind);
         }
@@ -196,6 +420,41 @@ impl OneWindow {
                 },
             )
         });
+        self.tabs.retain_displayed(pages, self.now)
+    }
+    /// Called by the header renderer, not by intermediate data publications in
+    /// the show turn. The first actual strip still gets newest-first ordering.
+    pub fn displayed_home_tabs(&mut self) {
+        if self.tabs_visible() && self.text.is_empty() {
+            self.tabs.displayed = self.carried_subjects();
+        }
+    }
+    pub(super) fn changed_subject_words(&mut self, now_empty: bool) {
+        self.tabs.displayed.clear();
+        if now_empty {
+            self.tabs.left_out = false;
+        }
+    }
+    /// The typed words go on without the subject (Shift-Tab while typing).
+    pub fn subject_left_out(&self) -> bool {
+        self.tabs.left_out && !self.text.trim().is_empty()
+    }
+    /// The subject page the typed words may use: none once the user left it out.
+    pub(super) fn page_for_words(&self) -> Option<SubjectPage> {
+        if self.subject_left_out() {
+            return None;
+        }
+        self.page_for_action()
+    }
+    /// The kept subject's id, when one is kept.
+    pub fn kept_subject(&self) -> Option<&str> {
+        self.tabs.kept.as_ref().map(|k| k.id.as_str())
+    }
+    pub fn subject_pages(&self) -> Vec<SubjectPage> {
+        if !self.tabs_visible() {
+            return Vec::new();
+        }
+        let mut pages = self.carried_subjects();
         if let Some(e) = self
             .tabs
             .history
@@ -240,6 +499,19 @@ impl OneWindow {
         }
         pages
     }
+    /// Only compare the selection and approved copy already offered in the launcher.
+    /// Never consult the OS clipboard, an ignored copy, or a hidden previous page.
+    pub fn comparison_pair(&self) -> Option<(SubjectPage, SubjectPage)> {
+        let pages = self.subject_pages();
+        let page = |kind| {
+            pages
+                .iter()
+                .find(|p| p.source.subject.kind == kind && !p.source.body.is_empty())
+                .cloned()
+        };
+        Some((page(SubjectKind::Selection)?, page(SubjectKind::Clipboard)?))
+    }
+
     pub fn subject_page(&self) -> Option<SubjectPage> {
         let pages = self.subject_pages();
         self.tabs
@@ -279,6 +551,7 @@ impl OneWindow {
         if !self.subject_pages().iter().any(|p| p.id == id) {
             return false;
         }
+        self.list.commit_places(false);
         if !self.tabs.seen.contains(&id) {
             self.tabs.seen.push(id.clone());
         }
@@ -303,10 +576,13 @@ impl OneWindow {
                         self.tabs.ignored_copy = Some(p.id);
                     }
                 }
+                self.tabs.displayed.clear();
+                self.list.commit_places(false);
                 self.tabs.enabled = true;
                 self.tabs.pick = None;
                 self.tabs.seen.clear();
                 self.tabs.history = None;
+                self.tabs.left_out = false;
                 self.tabs.previous = std::mem::take(&mut self.tabs.live);
                 self.chose = false;
                 for s in [window, copy.map(|s| *s)].into_iter().flatten() {
@@ -314,6 +590,7 @@ impl OneWindow {
                 }
             }
             TabsEvent::Personal(rules) => {
+                self.tabs.displayed.clear();
                 self.tabs.personal = rules;
             }
             TabsEvent::Observe(s) => {
@@ -323,6 +600,7 @@ impl OneWindow {
                 if !self.tabs_visible() || !self.text.is_empty() {
                     return false;
                 }
+                self.tabs.displayed.clear();
                 let same = self
                     .tabs
                     .live
@@ -336,12 +614,56 @@ impl OneWindow {
                 self.tabs.pick = Some(id.clone());
                 return self.pick_page(id);
             }
-            TabsEvent::Pick(id) => return self.pick_page(id),
+            TabsEvent::Pick(id) => {
+                self.tabs.left_out = false;
+                return self.pick_page(id);
+            }
+            TabsEvent::Keep(s) => {
+                self.tabs.serial += 1;
+                let id = format!("kept-{}", self.tabs.serial);
+                self.tabs.kept = Some(SubjectPage {
+                    id,
+                    observed: now,
+                    first: None,
+                    source: Arc::new(s),
+                });
+                self.tabs.displayed.clear();
+            }
+            TabsEvent::Unkeep => {
+                let Some(kept) = self.tabs.kept.take() else {
+                    return false;
+                };
+                if self.tabs.pick.as_ref() == Some(&kept.id) {
+                    self.tabs.pick = None;
+                }
+                self.tabs.displayed.clear();
+                self.list.sel = 0;
+            }
         }
         self.refresh_rows();
         true
     }
     pub(super) fn subject_key(&mut self, now: Ms, key: &Key, fx: &mut Vec<Effect>) -> Option<bool> {
+        // Shift-Tab while typing leaves selected or copied text out of these words. The words
+        // stay; a click on the tab or clearing the words brings it back.
+        if *key == Key::BackTab
+            && self.tabs_visible()
+            && !self.text.trim().is_empty()
+            && self.context.is_empty()
+            && self.staged.is_none()
+            && self.subject_page().is_some_and(|p| {
+                matches!(
+                    p.source.subject.kind,
+                    SubjectKind::Selection | SubjectKind::Clipboard
+                )
+            })
+        {
+            if !self.tabs.left_out {
+                self.tabs.left_out = true;
+                self.refresh_rows();
+            }
+            return Some(true);
+        }
         if !self.tabs_visible() || !self.text.is_empty() || !self.context.is_empty() {
             return None;
         }

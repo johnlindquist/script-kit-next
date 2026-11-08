@@ -158,8 +158,7 @@ fn render_select_search_header(
     filter_text: &str,
     placeholder: &str,
     multiple: bool,
-    selected_count: usize,
-    submission_hint: Option<&str>,
+    selection_summary: &str,
     theme: &crate::theme::Theme,
     def: crate::designs::MainMenuThemeDef,
 ) -> AnyElement {
@@ -180,10 +179,7 @@ fn render_select_search_header(
                 .line_height(px(def.typography.desc_line_height))
                 .font_weight(def.typography.desc_weight)
                 .text_color(rgba(chrome.text_hint_rgba))
-                .child(
-                    submission_hint
-                        .map_or_else(|| format!("{} selected", selected_count), str::to_string),
-                )
+                .child(selection_summary.to_owned())
                 .into_any_element(),
         );
     }
@@ -216,8 +212,7 @@ impl Render for SelectPrompt {
             &self.filter_text,
             &placeholder,
             self.multiple,
-            self.selected.len(),
-            self.submission_hint.as_deref(),
+            &self.selection_summary(),
             &self.theme,
             menu_def,
         );
@@ -225,7 +220,9 @@ impl Render for SelectPrompt {
         // Choices list
         let filtered_len = self.filtered_choices.len();
         let choices_content: AnyElement = if filtered_len == 0 {
-            let empty_message = if self.filter_text.trim().is_empty() {
+            let empty_message = if self.marked_only && self.selected.is_empty() {
+                "No marked choices · use Actions to show all choices"
+            } else if self.filter_text.trim().is_empty() {
                 "No choices available"
             } else {
                 "No choices match your filter"
@@ -405,7 +402,7 @@ impl Render for SelectPrompt {
             );
 
         let container = if let Some(context) = &self.header_context {
-            let header = crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+            let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
                 menu_def, context.render(&self.theme, menu_def), header,
             );
             div().id(gpui::ElementId::Name("window:select".into()))
@@ -413,7 +410,7 @@ impl Render for SelectPrompt {
                 .child(crate::components::main_view_chrome::render_main_view_header_with_context_outset(
                     header, menu_def.header_info_bar.context_edge_outset_x,
                 ))
-                .child(content)
+                .child(crate::components::main_view_chrome::tab_panel_control_container(Some(&self.theme)).child(content))
                 .when_some(footer, |root, footer| root.child(footer))
         } else {
             crate::components::render_minimal_list_prompt_shell_with_footer(0.0, None, header, content, footer)
@@ -453,6 +450,9 @@ impl Render for SelectPrompt {
                             this.submit(cx);
                         }
                         SelectKeyIntent::Backspace => this.handle_backspace(cx),
+                        SelectKeyIntent::Append(' ') if this.space_targets_row() => {
+                            this.toggle_selection(cx)
+                        }
                         SelectKeyIntent::Append(ch) => this.handle_char(ch, cx),
                         SelectKeyIntent::ToggleFocusedSelection => this.toggle_selection(cx),
                         SelectKeyIntent::ToggleAllFiltered => this.toggle_select_all_filtered(cx),

@@ -4152,7 +4152,7 @@ mod from_dialog_builtin_action_validation_tests_35 {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn clipboard_text_action_count_macos() {
+    fn clipboard_text_action_inventory_macos() {
         let entry = ClipboardEntryInfo {
             id: "cnt-1".into(),
             content_type: ContentType::Text,
@@ -4161,15 +4161,12 @@ mod from_dialog_builtin_action_validation_tests_35 {
             image_dimensions: None,
             frontmost_app_name: None,
         };
-        let actions = get_clipboard_history_context_actions(&entry);
-        // Text on macOS: paste, copy, paste_keep_open, share, attach_to_ai, quick_look, pin,
-        // keep_in_today, save_snippet, save_file, delete, delete_multiple, delete_all = 13
-        assert_eq!(actions.len(), 14);
+        crate::actions::clipboard_inventory::assert_standard_actions(&entry);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn clipboard_image_action_count_macos() {
+    fn clipboard_image_action_inventory_macos() {
         let entry = ClipboardEntryInfo {
             id: "cnt-2".into(),
             content_type: ContentType::Image,
@@ -4178,16 +4175,12 @@ mod from_dialog_builtin_action_validation_tests_35 {
             image_dimensions: Some((800, 600)),
             frontmost_app_name: None,
         };
-        let actions = get_clipboard_history_context_actions(&entry);
-        // Image on macOS: paste, copy, paste_keep_open, share, attach_to_ai, quick_look,
-        // open_with, annotate_cleanshot, upload_cleanshot, pin, keep_in_today, ocr,
-        // save_file, delete, delete_multiple, delete_all = 16 (no save_snippet for images)
-        assert_eq!(actions.len(), 17);
+        crate::actions::clipboard_inventory::assert_standard_actions(&entry);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn clipboard_image_has_3_more_actions_than_text_on_macos() {
+    fn clipboard_text_and_image_offer_their_respective_commands() {
         let text_entry = ClipboardEntryInfo {
             id: "cnt-3".into(),
             content_type: ContentType::Text,
@@ -4204,11 +4197,8 @@ mod from_dialog_builtin_action_validation_tests_35 {
             image_dimensions: Some((100, 100)),
             frontmost_app_name: None,
         };
-        let text_count = get_clipboard_history_context_actions(&text_entry).len();
-        let img_count = get_clipboard_history_context_actions(&img_entry).len();
-        // Image adds open_with, annotate_cleanshot, upload_cleanshot, ocr but
-        // drops save_snippet (text-only), so the net difference is 3.
-        assert_eq!(img_count - text_count, 3);
+        crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+        crate::actions::clipboard_inventory::assert_standard_actions(&img_entry);
     }
 
     #[test]
@@ -9817,7 +9807,7 @@ mod from_dialog_builtin_action_validation_tests_40 {
         // =========================================================================
 
         #[test]
-        fn clipboard_text_unpinned_action_count_macos() {
+        fn clipboard_text_unpinned_action_inventory_macos() {
             let entry = ClipboardEntryInfo {
                 id: "1".into(),
                 content_type: ContentType::Text,
@@ -9826,12 +9816,7 @@ mod from_dialog_builtin_action_validation_tests_40 {
                 image_dimensions: None,
                 frontmost_app_name: None,
             };
-            let actions = get_clipboard_history_context_actions(&entry);
-            // On macOS: paste, copy, paste_keep_open, share, attach_to_ai, quick_look,
-            //           pin, keep_in_today, save_snippet, save_file, delete, delete_multiple,
-            //           delete_all = 13
-            #[cfg(target_os = "macos")]
-            assert_eq!(actions.len(), 14);
+            crate::actions::clipboard_inventory::assert_standard_actions(&entry);
         }
 
         #[test]
@@ -9890,7 +9875,7 @@ mod from_dialog_builtin_action_validation_tests_40 {
         // =========================================================================
 
         #[test]
-        fn clipboard_image_unpinned_action_count_macos() {
+        fn clipboard_image_unpinned_action_inventory_macos() {
             let entry = ClipboardEntryInfo {
                 id: "1".into(),
                 content_type: ContentType::Image,
@@ -9899,16 +9884,11 @@ mod from_dialog_builtin_action_validation_tests_40 {
                 image_dimensions: Some((800, 600)),
                 frontmost_app_name: None,
             };
-            let actions = get_clipboard_history_context_actions(&entry);
-            // On macOS image: paste, copy, paste_keep_open, share, attach_to_ai, quick_look,
-            //   open_with, annotate_cleanshot, upload_cleanshot, pin, keep_in_today, ocr,
-            //   save_file, delete, delete_multiple, delete_all = 16 (no save_snippet for images)
-            #[cfg(target_os = "macos")]
-            assert_eq!(actions.len(), 17);
+            crate::actions::clipboard_inventory::assert_standard_actions(&entry);
         }
 
         #[test]
-        fn clipboard_image_has_3_more_than_text() {
+        fn clipboard_text_and_image_offer_their_respective_commands() {
             let text_entry = ClipboardEntryInfo {
                 id: "1".into(),
                 content_type: ContentType::Text,
@@ -9925,12 +9905,8 @@ mod from_dialog_builtin_action_validation_tests_40 {
                 image_dimensions: Some((100, 100)),
                 frontmost_app_name: None,
             };
-            let text_count = get_clipboard_history_context_actions(&text_entry).len();
-            let image_count = get_clipboard_history_context_actions(&image_entry).len();
-            // Image adds open_with, annotate_cleanshot, upload_cleanshot, ocr but
-            // drops save_snippet (text-only), so the net difference is 3.
-            #[cfg(target_os = "macos")]
-            assert_eq!(image_count - text_count, 3);
+            crate::actions::clipboard_inventory::assert_standard_actions(&text_entry);
+            crate::actions::clipboard_inventory::assert_standard_actions(&image_entry);
         }
 
         #[test]

@@ -16,7 +16,7 @@ impl ScriptListApp {
     ) -> AnyElement {
         let render_context = PromptRenderContext::new(self.theme.as_ref(), self.current_design);
         let theme = render_context.theme;
-        let has_actions = self.has_nonempty_sdk_actions();
+        let has_actions = true; // The document owns its passage-review actions.
 
         tracing::info!(surface = "render_prompts::div", "prompt_surface_rendered");
 
@@ -27,6 +27,21 @@ impl ScriptListApp {
                   event: &gpui::KeyDownEvent,
                   window: &mut Window,
                   cx: &mut Context<Self>| {
+                if event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && event.keystroke.key.eq_ignore_ascii_case("a")
+                {
+                    if let AppView::DivPrompt { entity, .. } = &this.current_view {
+                        if !entity.read(cx).reviewing() {
+                            entity
+                                .clone()
+                                .update(cx, |p, cx| p.enter_review(true, window, cx));
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
                 if handle_prompt_key_preamble_default(
                     this,
                     event,

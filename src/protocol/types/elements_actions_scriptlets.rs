@@ -175,10 +175,33 @@ impl RedactedElementContent {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementContentDescriptor {
+    /// The words identify a committed result frame without disclosing private search text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_frame: Option<ListFrameContent>,
+    /// Source capability, not a claim that this particular row arrived late.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_timing: Option<MainListSourceTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<RedactedElementContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<RedactedElementContent>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MainListSourceTiming {
+    InputTurn,
+    CachedOrLate,
+    ReservedReading,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListFrameContent {
+    pub words: RedactedElementContent,
+    pub revision: u64,
+    pub selected_key: Option<String>,
+    pub stale: bool,
 }
 
 /// How completely a collector projects the active surface into semantic elements.
@@ -343,6 +366,22 @@ impl ElementInfo {
             style: None,
         }
         .redact_content(content_kind)
+    }
+
+    pub fn with_list_frame(
+        mut self,
+        words: &str,
+        revision: u64,
+        selected_key: Option<String>,
+        stale: bool,
+    ) -> Self {
+        self.content.get_or_insert_with(Default::default).list_frame = Some(ListFrameContent {
+            words: RedactedElementContent::new(ElementContentKind::UserContent, words),
+            revision,
+            selected_key,
+            stale,
+        });
+        self
     }
 
     /// Create a new ElementInfo for an input element

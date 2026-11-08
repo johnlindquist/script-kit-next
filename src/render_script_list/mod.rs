@@ -899,6 +899,13 @@ impl ScriptListApp {
             })
             .unwrap_or(usize::MAX);
 
+        if !self.one_window_view_covers_list() {
+            if self.filter_text.trim().is_empty() && self.one_window_owns_list() && !self.one_window_shows_every_result() {
+                self.one_window.committed_list();
+            }
+            if spine_selection_render_index != usize::MAX { self.note_presented_main_menu_choice(spine_selection_render_index); }
+        }
+
         // --- Storybook live-spec override (read-only, no state mutation) ---
         // grouped_items / flat_results are Arc<[T]> from cache; when the storybook
         // spec requires overrides we swap them for fresh Vecs wrapped in Arc.
@@ -1139,9 +1146,13 @@ impl ScriptListApp {
             let grouped_items_clone = grouped_items.clone();
             let flat_results_clone = flat_results.clone();
             let projected_rows = self.main_menu_committed_rows_snapshot();
-            let panel_rows = if self.has_launcher_tabs() && self.filter_text.is_empty() { self.one_window.subject_page().map_or(0, |p|p.source.rows.len()) } else {0};
+            // Connect the actual leading section to the strip. Typing must not
+            // turn the wash off, nor tint the empty glass below a short list.
+            let panel_start = 0;
+            let panel_rows = if matches!(grouped_items.first(),Some(GroupedListItem::SectionHeader(..))) {
+                grouped_items.iter().skip(1).take_while(|r| !matches!(r,GroupedListItem::SectionHeader(..))).count()
+            } else {0};
             let panel_fill=crate::components::subject_tab_bar::panel_color(&self.theme);
-            let panel_edge=px(crate::components::subject_tab_bar::PANEL_INSET);
             let committed_calculator = self.main_menu_committed_calculator().cloned();
             let painted_query = self.main_menu_committed_query_stamp();
 
@@ -1189,16 +1200,16 @@ impl ScriptListApp {
                                     } else {
                                         effective_section_header_height
                                     };
-                                    let head=div()
+                                    div()
                                         .id(ElementId::NamedInteger(
                                             format!("section-header-gen-{row_generation}").into(),
                                             ix as u64,
                                         ))
                                         .debug_selector(move || format!("oneWindowSectionHeader:{ix}"))
                                         .h(px(h_px))
-                                        .when(is_first && panel_rows>0,|d|d.bg(panel_fill))
-                                        .child(crate::list_item::render_section_header_for_family(label,icon.as_deref(),theme_colors,is_first,if panel_rows>0 {crate::list_item::SectionPresentationFamily::PreserveAuthored} else {crate::list_item::SectionPresentationFamily::Launcher}));
-                                    if is_first && panel_rows>0 {div().w_full().px(panel_edge).child(head).into_any_element()} else {head.into_any_element()}
+                                        .when(ix == panel_start && panel_rows > 0, |d| d.bg(panel_fill))
+                                        .child(render_section_header(label, icon.as_deref(), theme_colors, is_first))
+                                        .into_any_element()
                                 }
                                 GroupedListItem::Status(status) => {
                                     div()
@@ -1225,11 +1236,22 @@ impl ScriptListApp {
                                     // Hover gating is now handled by ListItem via GPUI input modality
                                     let is_hovered = current_hovered == Some(ix);
 
+                                    let move_binding = painted_query.zip(row).map(|(query,row)| MainMenuPointerPress {
+                                        query, stable_key:row.stable_key.clone(), content_fingerprint:row.content_fingerprint.clone(),
+                                    });
                                     let mouse_move_handler = cx.listener(
                                         move |this: &mut ScriptListApp,
-                                              _event: &gpui::MouseMoveEvent,
+                                              event: &gpui::MouseMoveEvent,
                                               _window,
                                               cx| {
+                                            if let Some(binding) = &move_binding {
+                                                match &this.main_menu_pointer_aim {
+                                                    // A same-coordinate event can follow layout or a key.
+                                                    // It neither re-arms hover nor replaces the old aim.
+                                                    Some((point,old)) if *point == event.position && old.query == binding.query => return,
+                                                    _ => this.main_menu_pointer_aim = Some((event.position,binding.clone())),
+                                                }
+                                            }
                                             this.note_list_pointer_move(ix, cx);
                                         },
                                     );
@@ -1244,15 +1266,16 @@ impl ScriptListApp {
                                         },
                                     );
                                     let mouse_down_handler = cx.listener(
-                                        move |this: &mut ScriptListApp, _event: &gpui::MouseDownEvent, _window, _cx| {
+                                        move |this: &mut ScriptListApp, event: &gpui::MouseDownEvent, _window, _cx| {
                                             this.main_menu_pointer_press = None;
                                             let Some(row) = pointer_row.as_ref() else { return; };
                                             let Some(query) = painted_query else { return; };
                                             let Some(current) = this.resolve_main_menu_semantic_row(&row.semantic_id) else { return; };
                                             if query != this.root_search.query_stamp() || current.content_fingerprint != row.content_fingerprint { return; }
-                                            this.main_menu_pointer_press = Some(MainMenuPointerPress {
-                                                query, stable_key: row.stable_key.clone(), content_fingerprint: row.content_fingerprint.clone(),
-                                            });
+                                            let binding=MainMenuPointerPress {query,stable_key:row.stable_key.clone(),content_fingerprint:row.content_fingerprint.clone()};
+                                            if this.main_menu_pointer_aim.as_ref().is_some_and(|(p,old)|
+                                                *p==event.position && old.query==query && old!=&binding) { return; }
+                                            this.main_menu_pointer_press = Some(binding);
                                         },
                                     );
 
@@ -1341,6 +1364,7 @@ impl ScriptListApp {
                                                 ix,
                                                 is_selected,
                                                 is_hovered,
+                                                row.is_some_and(|r|r.stale),
                                                 theme_colors,
                                                 &filter_for_highlight,
                                             )
@@ -1372,20 +1396,14 @@ impl ScriptListApp {
                                         "subjectKind": match row.subject { MainMenuRowSubject::SearchResult { .. } => "searchResult", MainMenuRowSubject::Calculator => "calculator" },
                                     })))).flatten();
 
-                                    let stale = matches!(
-                                        flat_results_clone.get(*result_idx),
-                                        Some(crate::scripts::SearchResult::Intent(m)) if m.stale
-                                    );
                                     let row_element = div()
                                         .relative()
                                         .id(ElementId::NamedInteger(
                                             format!("script-item-gen-{row_generation}").into(),
                                             ix as u64,
                                         ))
-                                        .when(ix>0 && ix<=panel_rows,|d|d.bg(panel_fill).when(ix==panel_rows,|d|d.rounded_b(px(current_main_menu_theme.def().row.radius))))
-                                        .when(stale, |row| {
-                                            row.opacity(crate::theme::opacity::OPACITY_STALE_ROW)
-                                        })
+                                        .when(row.is_some_and(|r|r.stale) && matches!(current_design,crate::designs::DesignVariant::Minimal | crate::designs::DesignVariant::RetroTerminal), |row| row.opacity(crate::theme::opacity::OPACITY_STALE_ROW))
+                                        .when(ix>panel_start && ix<=panel_start+panel_rows,|d|d.bg(panel_fill).when(ix==panel_start+panel_rows,|d|d.rounded_b(px(current_main_menu_theme.def().row.radius))))
                                         .h(px(effective_list_item_height))
                                         .on_mouse_move(mouse_move_handler)
                                         .on_mouse_down(gpui::MouseButton::Left, mouse_down_handler)
@@ -1404,7 +1422,7 @@ impl ScriptListApp {
                                             }
                                         }).absolute().top_0().left_0().size_full())
                                     });
-                                    if ix>0 && ix<=panel_rows {div().w_full().px(panel_edge).child(row_element).into_any_element()} else {row_element.into_any_element()}
+                                    row_element.into_any_element()
                                 }
                             }
                         } else {
@@ -1464,6 +1482,7 @@ impl ScriptListApp {
                     .child(
                         GpuiScrollbar::vertical(&scrollbar_handle)
                             .id("launcher-main-scrollbar")
+                            .owned_paint_scope("launcher-main-scrollbar")
                             // Track = this overlay (below the header, above the
                             // floating footer), not the list's padded viewport;
                             // otherwise the track ran under both and the thumb
@@ -1700,6 +1719,10 @@ impl ScriptListApp {
                     let key_match = key_str.to_ascii_lowercase();
 
                     match key_match.as_str() {
+                        "r" if !has_shift && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.control && this.maybe_restart_for_setup_row(cx) => {
+                            cx.stop_propagation();
+                            return;
+                        }
                         "v" if this.route_large_script_list_paste_to_agent_chat(cx) => {
                             logging::log(
                                 "KEY",
@@ -1920,9 +1943,7 @@ impl ScriptListApp {
         let font_family = self.theme_font_family();
 
         // Marks paint the input's words; the chips' tokens after them aren't in the input.
-        let highlight_text = self
-            .one_window_visible_words(&filter_text_for_render, cx)
-            .unwrap_or_else(|| filter_text_for_render.clone());
+        let highlight_text = self.gpui_input_state.read(cx).value().to_string();
         if self.main_menu_render_diagnostics.last_input_highlight_text != highlight_text {
             let capture_targets =
                 crate::menu_syntax::registered_capture_targets_from_scripts(&self.scripts);
@@ -1960,7 +1981,7 @@ impl ScriptListApp {
                         spine_projection,
                         &|token| self.spine_mention_aliases.contains_key(token),
                     );
-                let gpui_input_value = self.gpui_input_state.read(cx).value().to_string();
+                let gpui_input_value = &highlight_text;
                 // Chips' tokens follow the input's words in the parse; only the words are marked.
                 if self.spine_parse.input.starts_with(gpui_input_value.as_str()) {
                     let input_len = gpui_input_value.len();
@@ -2174,7 +2195,6 @@ impl ScriptListApp {
         };
 
         let input_subject = self.one_window.subject_page().filter(|_| self.has_launcher_tabs());
-        let input_owns_pin = input_subject.is_some();
         let input_body = if let Some(p) = input_subject {
             div().flex().flex_1().min_w(px(0.)).items_center().gap(px(menu_def.slot_line.gap_px))
                 .child(div().id(gpui::SharedString::from(format!("stage-subject:{}",p.id))).when(self.filter_text.is_empty(),|d| {let id=p.id.clone();d.cursor_pointer().role(gpui::Role::Button).aria_label("Stage this subject").on_click(cx.listener(move|app,_,window,cx|{if app.stage_tab_tile(&id,cx) {app.focus_main_filter(window,cx);}}))}).size(px(menu_def.slot_line.chip.height_px)).rounded(px(menu_def.slot_line.chip.radius_px)).border_1().border_color(rgba((self.theme.colors.text.primary<<8)|menu_def.slot_line.chip.offered_edge_alpha)).flex().items_center().justify_center().child(crate::one_window::slot_line::render_slot_icon(&p.source.icon,menu_def.slot_line.icon_size,self.theme.colors.text.primary)))
@@ -2202,15 +2222,12 @@ impl ScriptListApp {
             },
         );
 
-        let header = if self.one_window.tabs_enabled() {
-            // The recording line can replace the tabs, but the pin is already beside the input.
-            let band = if self.has_launcher_tabs() && !self.cursor_dictation_pending() {
-                self.render_subject_bar(cx)
-            } else {
-                self.render_main_view_slot_line_with_pin(menu_def, self.is_pinned && !input_owns_pin)
-            };
-            crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(menu_def,band,input)
-        } else {crate::components::main_view_chrome::MainViewHeaderChrome::canonical(menu_def,self.render_main_view_slot_line(menu_def),input)};
+        let band = if self.has_launcher_tabs() && !self.cursor_dictation_pending() {
+            self.render_subject_bar(cx)
+        } else {
+            self.render_view_band(cx)
+        };
+        let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(menu_def, band, input);
         let divider = crate::components::main_view_chrome::MainViewDividerChrome {
             margin_x: shell.divider_margin_x,
             height: if is_default_design {

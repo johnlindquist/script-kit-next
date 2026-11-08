@@ -542,6 +542,92 @@ fn real_select_filters_toggles_and_refuses_disabled_values(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn review_and_invert_use_marks_not_focus_and_never_submit(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let prompt = cx.new(|cx| {
+        SelectPrompt::new(
+            "group".into(),
+            None,
+            vec![
+                choice("Fern", "f", None),
+                choice("Cedar", "c", None),
+                choice("Oak", "o", None),
+                choice("Unavailable", "x", None),
+            ],
+            true,
+            cx.focus_handle(),
+            Arc::new(|_, _| panic!("group actions must not submit")),
+            Arc::new(theme::Theme::default()),
+        )
+        .with_disabled_choices([3])
+    });
+    prompt.update(cx, |p, cx| {
+        let id = cx.entity_id().as_u64();
+        p.toggle_selection(cx);
+        p.move_down(cx);
+        p.toggle_selection(cx);
+        let stale = p.marked_group_actions(id).1[1].id.clone();
+        p.move_down(cx); // Focus is Oak, not one of the two marks.
+        assert!(!p.run_marked_group_action(&stale, cx));
+        let (title, actions) = p.marked_group_actions(id);
+        assert_eq!(title, "2 marked choices");
+        assert!(p.run_marked_group_action(&actions[0].id, cx));
+        assert_eq!(p.filtered_choices, [0, 1]);
+        p.set_input("Fer".into(), cx);
+        assert_eq!(p.filtered_choices, [0]);
+        let invert = p.marked_group_actions(id).1[1].id.clone();
+        assert!(p.run_marked_group_action(&invert, cx));
+        assert!(p.filtered_choices.is_empty());
+        assert_eq!(p.selected, [2].into_iter().collect());
+        p.set_input(String::new(), cx);
+        assert_eq!(p.filtered_choices, [2]);
+        p.toggle_selection(cx);
+        assert!(p.filtered_choices.is_empty());
+        let all = p.marked_group_actions(id).1[0].id.clone();
+        assert!(p.run_marked_group_action(&all, cx));
+        assert_eq!(p.filtered_choices, [0, 1, 2, 3]);
+        assert!(p.selected.is_empty());
+    });
+}
+
+#[gpui::test]
+fn typing_spaces_and_marking_rows_have_distinct_owners(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let prompt = cx.new(|cx| {
+        SelectPrompt::new(
+            "rows".into(),
+            None,
+            vec![
+                choice("Blue bell", "a", None),
+                choice("Blue bird", "b", None),
+            ],
+            true,
+            cx.focus_handle(),
+            Arc::new(|_, _| {}),
+            Arc::new(theme::Theme::default()),
+        )
+    });
+    prompt.update(cx, |p, cx| {
+        assert!(p.space_targets_row());
+        p.set_input("Blue".into(), cx);
+        assert!(!p.space_targets_row());
+        p.handle_char(' ', cx);
+        assert_eq!(p.filter_text, "Blue ");
+        p.move_down(cx);
+        assert!(p.space_targets_row());
+        p.toggle_selection(cx);
+        assert_eq!(p.selected.len(), 1);
+        let (elements, _) = p.collect_elements(12);
+        assert!(elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("1 selected · Space to mark")));
+        p.handle_backspace(cx);
+        assert!(!p.space_targets_row());
+        assert_eq!(p.selected.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn select_revision_tracks_text_and_selection_aba_not_no_ops(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
     let prompt = cx.new(|cx| {

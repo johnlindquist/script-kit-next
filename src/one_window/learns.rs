@@ -317,6 +317,13 @@ impl ScriptListApp {
     /// row. While talking the list stays at its top:
     /// the readings fill in place and never move.
     pub(crate) fn one_window_follow_own_selection(&mut self, cx: &mut Context<Self>) {
+        // All results is the real search list. Its reconciler deliberately
+        // leaves a withdrawn anchor unselected; never synthesize a Down key
+        // and transfer its Return to the first remaining row on publication.
+        if self.one_window_shows_every_result() {
+            self.one_window_name_every_results_enter(cx);
+            return;
+        }
         let on_a_row = self
             .main_menu_committed_rows()
             .iter()

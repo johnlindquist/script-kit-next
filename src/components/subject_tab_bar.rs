@@ -6,8 +6,8 @@ use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, SharedString};
 use std::rc::Rc;
 
 // T2 geometry, in GPUI points. Color is relative to the active theme in both appearances.
-pub(crate) const HEIGHT: f32 = 38.;
-pub(crate) const PANEL_INSET: f32 = 8.;
+pub(crate) const HEIGHT: f32 = sk_one_window::contract::app::CONTEXT_TAB_PX;
+const TRAILING_HINT_INSET: f32 = 8.;
 const TAB_WIDTH: f32 = 172.;
 const TOP_RADIUS: f32 = 10.;
 pub(crate) fn panel_color(theme: &Theme) -> gpui::Rgba {
@@ -41,7 +41,42 @@ impl TabItem {
         e
     }
 }
-type PickSubject = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>;
+pub(crate) type PickSubject = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>;
+pub(crate) type RenderStatus = Rc<dyn Fn(&Theme, MainMenuThemeDef) -> AnyElement>;
+
+/// A captured strip that an entity-owned prompt can render without having
+/// its own navigation model. The click callback validates the captured id.
+#[derive(Clone)]
+pub(crate) enum ViewBand {
+    Tabs {
+        items: Vec<TabItem>,
+        cycle: bool,
+        pick: PickSubject,
+        status: Option<RenderStatus>,
+    },
+    Recording(crate::one_window::slot_line::SlotLineView),
+}
+impl ViewBand {
+    pub(crate) fn render(&self, theme: &Theme, def: MainMenuThemeDef) -> AnyElement {
+        match self {
+            Self::Tabs {
+                items,
+                cycle,
+                pick,
+                status,
+            } => render_with_status(
+                theme,
+                def,
+                items.clone(),
+                *cycle,
+                false,
+                pick.clone(),
+                status.as_ref().map(|paint| paint(theme, def)),
+            ),
+            Self::Recording(view) => view.render(theme, def),
+        }
+    }
+}
 pub(crate) fn render(
     theme: &Theme,
     def: MainMenuThemeDef,
@@ -49,6 +84,17 @@ pub(crate) fn render(
     cycle: bool,
     reveal: bool,
     pick: PickSubject,
+) -> AnyElement {
+    render_with_status(theme, def, items, cycle, reveal, pick, None)
+}
+fn render_with_status(
+    theme: &Theme,
+    def: MainMenuThemeDef,
+    items: Vec<TabItem>,
+    cycle: bool,
+    reveal: bool,
+    pick: PickSubject,
+    status: Option<AnyElement>,
 ) -> AnyElement {
     let rule = rgba((theme.colors.text.primary << 8) | def.shell.divider_alpha);
     let panel = panel_color(theme);
@@ -62,14 +108,7 @@ pub(crate) fn render(
         .pt(px(def.slot_line.chip.gap_px))
         .flex()
         .items_stretch()
-        .overflow_hidden()
-        .child(
-            div()
-                .flex_none()
-                .w(px(PANEL_INSET))
-                .border_b_1()
-                .border_color(rule),
-        );
+        .overflow_hidden();
     for item in items {
         let active = item.active;
         let text = theme.colors.text.primary;
@@ -136,6 +175,11 @@ pub(crate) fn render(
             );
         bar = bar.child(tab);
     }
+    if let Some(status) = status {
+        return bar
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(status))
+            .into_any_element();
+    }
     bar.child(
         div()
             .min_w(px(def.slot_line.chip.height_px))
@@ -146,7 +190,7 @@ pub(crate) fn render(
             .flex()
             .items_center()
             .justify_end()
-            .pr(px(PANEL_INSET))
+            .pr(px(TRAILING_HINT_INSET))
             .when(cycle && !reveal, |d| {
                 d.child(render_hint(theme, def, "⇥", ""))
             }),

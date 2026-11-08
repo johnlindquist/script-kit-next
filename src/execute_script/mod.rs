@@ -502,6 +502,9 @@ fn execute_script_dispatch_notify_command(
 
 #[cfg(target_os = "macos")]
 fn execute_script_dispatch_say_command(text: String, voice: Option<String>) -> std::io::Result<()> {
+    // A script that names no voice reads with the one chosen in the launcher.
+    let voice = execute_script_normalize_optional_text(voice)
+        .or_else(crate::one_window::local_tools::saved_voice);
     let Some(spec) = execute_script_build_say_command_spec(text, voice) else {
         tracing::info!(
             category = "EXEC",
@@ -2330,7 +2333,11 @@ impl ScriptListApp {
                                         msg,
                                         PromptConversionSource::InteractiveSession,
                                     ) {
-                                        Ok(prompt_message) => {
+                                        Ok(mut prompt_message) => {
+                                            // Bind to this reader, not whichever script happens to be current when the UI handles the message.
+                                            if let PromptMessage::ShowTemplate { origin, .. } = &mut prompt_message {
+                                                *origin = crate::prompts::TemplateDefaultsOrigin::Script { pid, path: script_path.clone() };
+                                            }
                                             if tx.send_blocking(prompt_message).is_err() {
                                                 tracing::info!(
                                                     category = "EXEC",

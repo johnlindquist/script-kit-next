@@ -120,7 +120,7 @@ fn convert_protocol_prompt_message(
             hint: None,
         }),
         Message::Hotkey { id, placeholder } => Ok(PromptMessage::ShowHotkey { id, placeholder }),
-        Message::Template { id, template } => Ok(PromptMessage::ShowTemplate { id, template }),
+        Message::Template { id, template } => Ok(PromptMessage::ShowTemplate { id, template, origin: crate::prompts::TemplateDefaultsOrigin::Unowned }),
         Message::Select {
             id,
             placeholder,

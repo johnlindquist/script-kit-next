@@ -50,8 +50,31 @@ impl Render for NamingPrompt {
         editor.update(cx, |field, cx| {
             field.sync_host(&self.friendly_name, issue, colors, cx)
         });
-        if !editor.read(cx).get_focus_handle().is_focused(window) {
-            editor.read(cx).get_focus_handle().focus(window, cx);
+        let filename_value = self.filename_field_value();
+        let filename_editor = self
+            .filename_editor
+            .get_or_insert_with(|| {
+                let mut field = crate::protocol::Field::new("filename".into())
+                    .with_label("Filename".into())
+                    .with_placeholder("your-name".into());
+                field.value = Some(filename_value.clone());
+                cx.new(|cx| crate::components::FormTextField::new(field, colors, cx))
+            })
+            .clone();
+        filename_editor.update(cx, |field, cx| {
+            field.sync_host(&filename_value, None, colors, cx)
+        });
+        let focused_editor = if self.filename_focused {
+            &filename_editor
+        } else {
+            &editor
+        };
+        if !focused_editor
+            .read(cx)
+            .get_focus_handle()
+            .is_focused(window)
+        {
+            focused_editor.read(cx).get_focus_handle().focus(window, cx);
         }
         let preview_style = crate::components::prompt_preview_style(&self.theme);
 
@@ -80,12 +103,13 @@ impl Render for NamingPrompt {
                     .gap(px(spacing.gap_lg))
                     .child(crate::components::prompt_form_intro(
                         title,
-                        "Choose a display name. Script Kit generates the filename automatically.",
+                        "Choose a display name. The filename follows it until you edit the filename (Tab).",
                         text_primary,
                         text_muted,
                         spacing.gap_sm,
                     ))
                     .child(editor)
+                    .child(filename_editor)
                     .when_some(
                         self.template.as_ref().map(|t| t.label.clone()),
                         |d, label| {
@@ -168,12 +192,26 @@ impl Render for NamingPrompt {
                 },
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if let Some(value) = this
-                    .editor
-                    .as_ref()
+                if event.keystroke.key.eq_ignore_ascii_case("tab")
+                    && !event.keystroke.modifiers.platform
+                {
+                    this.toggle_field_focus(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                let target = if this.filename_focused {
+                    this.filename_editor.as_ref()
+                } else {
+                    this.editor.as_ref()
+                };
+                if let Some(value) = target
                     .and_then(|e| crate::components::FormTextField::apply_bound_edit(e, event, cx))
                 {
-                    this.set_input(value, cx);
+                    if this.filename_focused {
+                        this.set_filename_input(value, cx);
+                    } else {
+                        this.set_input(value, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))

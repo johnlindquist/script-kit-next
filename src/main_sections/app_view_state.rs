@@ -352,7 +352,7 @@ enum AppView {
     },
     /// Browsing the canonical Notes search corpus standalone or as an Agent Chat portal.
     NotesBrowseView {
-        search: crate::notes::search_model::NoteSearchHostState,
+        search: Box<crate::notes::search_model::NoteSearchHostState>,
     },
     /// Today's brain day page in the main launcher window (same frame as ScriptList).
     DayPage { entity: Entity<DayPageView> },
@@ -1679,6 +1679,8 @@ enum ActionsDialogHost {
     TemplatePrompt,
     /// Actions in term prompt (restore focus to None - terminal handles its own focus)
     TermPrompt,
+    /// Actions on the marked group, not the highlighted row.
+    SelectPrompt,
     /// Actions in form prompt (restore focus to None - form handles field focus)
     FormPrompt,
     /// Actions in chat prompt (restore focus to ChatPrompt input)

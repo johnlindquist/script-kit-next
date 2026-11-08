@@ -69,6 +69,8 @@ pub mod menu_syntax;
 pub mod navigation;
 // `one_window::host` needs the binary's `ScriptListApp`; the library builds the slot line only.
 pub(crate) mod one_window {
+    #[allow(dead_code)]
+    pub(crate) mod local_tools;
     pub(crate) mod slot_line;
 }
 pub mod panel;

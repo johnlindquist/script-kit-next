@@ -85,6 +85,15 @@ pub fn open_in_quick_terminal_action(_path: &Path) -> Action {
     .with_section("Share")
 }
 
+/// The ordering actions alone, for search results outside a browsed directory.
+pub fn get_file_search_sort_actions(sort_mode: FileSearchSortMode) -> Vec<Action> {
+    let dir = FileSearchDirectoryInfo::new(String::new(), String::new(), sort_mode);
+    get_file_search_directory_actions(&dir)
+        .into_iter()
+        .filter(|a| a.id.starts_with("file:sort_"))
+        .collect()
+}
+
 /// Build view-level actions for the current browsed directory.
 pub fn get_file_search_directory_actions(dir_info: &FileSearchDirectoryInfo) -> Vec<Action> {
     let name_asc_active = dir_info.sort_mode == FileSearchSortMode::NameAsc;
@@ -549,6 +558,70 @@ impl FileItemActionPlan {
     }
 }
 
+/// The sentences of a small text file, in reading order, without Markdown markers.
+pub fn readable_sentences(path: &Path) -> Vec<String> {
+    let text_like = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "md" | "markdown" | "txt" | "text"
+        )
+    });
+    let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024);
+    if !text_like || !small {
+        return Vec::new();
+    }
+    std::fs::read_to_string(path)
+        .map(|t| split_sentences(&t))
+        .unwrap_or_default()
+}
+
+/// Splits text into sentences at . ! ? followed by a space, and at line breaks.
+pub fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches(['#', '-', '*', '>']).trim();
+        if line.is_empty() || line.starts_with("---") || line.starts_with("```") {
+            continue;
+        }
+        let mut current = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            current.push(*c);
+            let ends =
+                matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+            if ends {
+                let s = current.trim().to_string();
+                if s.chars().any(char::is_alphanumeric) {
+                    out.push(s);
+                }
+                current.clear();
+            }
+        }
+        let s = current.trim().to_string();
+        if s.chars().any(char::is_alphanumeric) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    #[test]
+    fn sentences_split_at_stops_and_lines() {
+        assert_eq!(
+            super::split_sentences("# Omega report\n\nShip it. Then rest! Done?\n- one more"),
+            [
+                "Omega report",
+                "Ship it.",
+                "Then rest!",
+                "Done?",
+                "one more"
+            ]
+        );
+    }
+}
+
 /// Get actions specific to a file search result.
 ///
 /// Actions vary based on whether the item is a file or directory:
@@ -603,6 +676,32 @@ pub fn get_file_context_actions(file_info: &FileInfo) -> Vec<Action> {
             continue;
         }
         actions.push(command.to_action(file_info));
+    }
+
+    // A readable text file can be heard one sentence at a time; each sentence is its own control.
+    if !file_info.is_dir {
+        for (i, sentence) in readable_sentences(Path::new(&file_info.path))
+            .iter()
+            .enumerate()
+            .take(8)
+        {
+            let short: String = sentence.chars().take(48).collect();
+            let more = if sentence.chars().count() > 48 {
+                "…"
+            } else {
+                ""
+            };
+            actions.push(
+                Action::new(
+                    format!("file:speak_sentence:{i}"),
+                    format!("Play Sentence {}: “{short}{more}”", i + 1),
+                    Some("Read just this sentence of the file aloud".to_string()),
+                    ActionCategory::ScriptContext,
+                )
+                .with_icon(IconName::PlayOutlined)
+                .with_section("Read aloud"),
+            );
+        }
     }
 
     if action_plan.supports_attach_to_ai() {

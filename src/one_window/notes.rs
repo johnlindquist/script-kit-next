@@ -85,6 +85,8 @@ impl Found {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NotesList {
+    /// The day that “Today” referred to when this list was opened.
+    pub(crate) today_on_open: NaiveDate,
     pub(crate) query: String,
     pub(crate) found: Vec<Found>,
     pub(crate) sel: usize,
@@ -105,6 +107,62 @@ fn today() -> NaiveDate {
     crate::brain::substrate::BrainSubstrate::default_kit()
         .capture_day_destination(Utc::now())
         .0
+}
+
+/// Quote the matching body line rather than making someone open every title-only
+/// result. Map folded offsets back to characters before cutting a bounded excerpt.
+fn matching_line(body: &str, title: &str, query: &str) -> Option<String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    for line in body.lines().map(str::trim) {
+        if line.trim_start_matches('#').trim() == title.trim() {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        let Some(hit) = lower.find(&query) else {
+            continue;
+        };
+        let mut offset = 0usize;
+        let mut before = 0usize;
+        for ch in line.chars() {
+            if offset >= hit {
+                break;
+            }
+            offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            before += 1;
+        }
+        let start = before.saturating_sub(32usize);
+        let mut chars = line.chars().skip(start);
+        let mut excerpt = String::new();
+        if start > 0 {
+            excerpt.push('…');
+        }
+        excerpt.extend(chars.by_ref().take(112));
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+        return Some(excerpt);
+    }
+    None
+}
+
+#[cfg(test)]
+mod excerpt_tests {
+    use super::matching_line;
+    #[test]
+    fn a_long_unicode_body_can_show_why_a_title_matched() {
+        let body = format!(
+            "# Agenda\n\n{}Æble REVIEW café{}",
+            "ø".repeat(120),
+            "!".repeat(120)
+        );
+        let excerpt = matching_line(&body, "Agenda", "review").unwrap();
+        assert!(excerpt.contains("Æble REVIEW café"));
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(matching_line("# Agenda\nBody", "Agenda", "Agenda").is_none());
+    }
 }
 
 fn day_title(date: NaiveDate) -> String {
@@ -155,6 +213,7 @@ impl NotesList {
             tracing::warn!(error = %error, "notes_list_day_pages_unreadable");
         }
         let mut list = Self {
+            today_on_open: today(),
             query,
             found: Vec::new(),
             sel: 0,
@@ -188,7 +247,8 @@ impl NotesList {
                     } else {
                         day.title.clone()
                     },
-                    sub: "Day page".to_string(),
+                    sub: matching_line(&day.content, &day.title, &query)
+                        .unwrap_or_else(|| "Day page".into()),
                     pinned: false,
                     changed: day.updated_at,
                     created: at,
@@ -237,7 +297,9 @@ impl NotesList {
                 };
                 found.push(Found {
                     doc: NoteDoc::Note(note.id),
-                    sub: format!("Note · changed {}", note.updated_at.format("%b %-d")),
+                    sub: matching_line(&note.content, &title, &query).unwrap_or_else(|| {
+                        format!("Note · changed {}", note.updated_at.format("%b %-d"))
+                    }),
                     title,
                     pinned: note.is_pinned,
                     changed: note.updated_at,
@@ -343,6 +405,34 @@ impl ScriptListApp {
         let list = NotesList::new(query.clone());
         self.one_window_open_hosted(HostedView::Notes(list), Some(query), cx);
         self.one_window_say_notes_trouble(cx);
+    }
+
+    /// Back from the editor resumes the same list, query and note identity,
+    /// rather than opening the default list with a different note under Return.
+    pub(crate) fn return_to_notes_list(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_script_list_with_main_filter_focus();
+        if matches!(self.one_window_hosted_view(), Some(HostedView::Notes(_))) {
+            if let Some(HostedView::Notes(list)) = self.one_window_host.view.as_mut() {
+                let was = list.found.get(list.sel).map(|f| f.doc.clone());
+                list.search();
+                if let Some(at) = list.found.iter().position(|f| Some(&f.doc) == was.as_ref()) {
+                    list.sel = at;
+                }
+                self.filter_text = list.query.clone();
+                self.pending_filter_sync = true;
+                let enter = list.enter();
+                self.one_window_handle(Event::ViewEnter(enter), cx);
+            }
+        } else {
+            self.one_window_open_notes_list(String::new(), cx);
+        }
+        self.focus_main_filter(window, cx);
+        self.sync_main_footer_popup(window, cx);
+        cx.notify();
     }
 
     /// Says in the line why the Notes list couldn't search, when that's new.

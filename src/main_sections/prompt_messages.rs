@@ -72,6 +72,7 @@ enum PromptMessage {
     ShowTemplate {
         id: String,
         template: String,
+        origin: crate::prompts::TemplateDefaultsOrigin,
     },
     /// Show a transient SDK hotkey capture prompt
     ShowHotkey {

@@ -818,10 +818,9 @@ mod prompt_layout_shell_tests {
         let source = source.split("#[cfg(test)]").next().expect("arg render source");
         assert!(
             source.contains("render_main_view_shell()")
-                && source.contains("MainViewHeaderChrome::canonical(")
                 && source.contains("render_main_view_chrome_footer_flush(")
                 && source.contains("MainViewChrome {"),
-            "arg prompt should use the canonical header and footer-aware main-view shell"
+            "arg prompt should use the shared footer-aware main-view shell"
         );
         assert!(
             source.contains("main_window_footer_slot("),

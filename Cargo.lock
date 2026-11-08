@@ -7745,7 +7745,7 @@ dependencies = [
 
 [[package]]
 name = "script-kit-gpui"
-version = "0.1.34"
+version = "0.1.39"
 dependencies = [
  "age",
  "alacritty_terminal",
@@ -8236,6 +8236,7 @@ dependencies = [
  "qrcodegen",
  "serde",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

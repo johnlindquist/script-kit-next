@@ -17,8 +17,8 @@ Script Kit is one window that you tell what should happen. Every other section o
   turns the readings into a runnable `Plan`. The top readings fill three reserved rows under
   "Jev · ⌘1–3". Launcher syntax already says what to do and skips Jev (`intent::wants_reading`). An unavailable service must not report a connection or run the waiting sentence without a verified connector.
 - **Launcher subject tabs (T2).** On the main menu the input is first. A 38 pt browser-style tab strip under it opens directly into one shaded action panel. Selection, approved recent copy and front window lead newest-first; last run is separate. On an empty input Tab/Shift-Tab cycle, ⌘V selects the copy, ↑ walks runs, Space stages, and Esc unwinds. Once typing, Tab keeps its existing text owner. Status/Stop/Undo share the Today footer position while the tabs show. `window/subject_tabs.rs` in `sk-one-window` owns the rules; `main.subject-tabs` is the hidden evaluation fixture.
-- **The input never moves while typing.** Outside the tabbed launcher shell, above it is the 34 pt line (`sk_one_window::slot`): a staged subject,
-  a waiting hold, the last thing that ran, or what "this" means. Every list starts with a 28 pt header.
+- **Stability first: what you aimed at is what runs.** [STABILITY.md](STABILITY.md) covers committed query words, row identity, hit positions, provider arrivals and actual dispatch. Do not promote a late result into an occupied place, treat a publication as user navigation, or queue a press on a stale reading. A withdrawn target under a stationary pointer cannot transfer its click to its successor, even one with the same title. Check both the painted frame **and the resulting action**.
+- **The input never moves when switching lists.** The shared header keeps the input first and a 38 pt context/action band below it. Switching tabs never submits the highlighted item. Body-owned editors keep their editable control in the body and the strip on the same baseline. Status/Stop/Undo occupy the footer position; the reducer's `slot` is a logical status, not permission to insert another row above the input. See [NO_CLS.md](NO_CLS.md), `sk_one_window::view_tabs`, and `src/one_window/view_tabs.rs`. Every list starts with a 28 pt header.
   Rows are 44 pt; the focused one gets a soft fill (primary text at 0x20) and a 24 pt icon tile that
   turns yellow (`#FBBF24`); there is no accent bar or row keycap. ↵ and ⌘K live in the floating glass capsule, and ↵'s label never flips back
   to an earlier one while a sentence is typed forward (`sk_one_window::steady`). The values live in
@@ -133,7 +133,7 @@ Theme and visual values must be tokenized:
 
 Cross-surface behavior must stay predictable:
 
-- Every view under the main input (the launcher list, SDK prompts, built-ins, notes, the model's chat, forms, answers, steps) shares the one input, the line above it, the header-first list rows, prompt shells, the capsule, dropdown mechanics, and chrome tokens. A view never brings its own input bar or its own window.
+- Every view under the main input (the launcher list, SDK prompts, built-ins, notes, the model's chat, forms, answers, steps) shares the input position, context band, header-first list rows, prompt shells, the capsule, dropdown mechanics, and chrome tokens. A view never brings its own input bar or its own window.
 - Native left-pinned and trailing footer keycaps must both resolve token-specific
   x/y glyph offsets and horizontal padding through the shared
   `footer_appkit_glyph_x`, `footer_appkit_glyph_y`, and
@@ -244,7 +244,7 @@ gate; `glass-smoke-study.ts --dry-run` and all grade-only paths stay available.
 
 ## Agent Chat Entry Context Contract
 
-There is one chat: the model's chat view under the main window's input (`crate::one_window`). Every way in — ⌘↵, the SDK's `aiStartChat`, a failed script, a chat prompt's handoff, the tray, stdin, dictation, Notes — builds a `ChatEntry` and calls `ScriptListApp::one_window_open_chat` (library code goes through `ai::agent_chat::ui::entry::open_chat`). There is no detached chat window and no history popup; past chats are rows under the same input. What goes with an entry waits in the line above the input and is sent with the first turn.
+There is one chat: the model's chat view under the main window's input (`crate::one_window`). Every way in — ⌘↵, the SDK's `aiStartChat`, a failed script, a chat prompt's handoff, the tray, stdin, dictation, Notes — builds a `ChatEntry` and calls `ScriptListApp::one_window_open_chat` (library code goes through `ai::agent_chat::ui::entry::open_chat`). There is no detached chat window and no history popup; past chats are rows under the same input. What goes with an entry is staged explicitly and is sent with the first turn.
 
 A fresh launcher always highlights a real row (`first_selectable_index` — a Brain Inbox capture, a flow, a script), so any "just open a clean chat" affordance that stages the highlighted row silently attaches it. This bit us on 2026-07-10: main-hotkey double-tap opened Agent Chat with the first row attached as if deliberately chosen.
 
@@ -281,8 +281,8 @@ results, the Notes list, `#` and `/note` — calls `crate::notes::open_note(cx, 
 ## Hold, Undo, and the Line
 
 There are no modals, toasts, HUD windows, or banners, and nothing floats over the main window:
-it is the only window. Anything the app needs to say or ask lands in the line above the input,
-which the `sk_one_window` reducer owns. Do not add a confirm dialog, a toast or HUD manager, an
+it is the only window. Anything the app needs to say or ask lands in the status line owned by the
+`sk_one_window` reducer. Its visible placement must respect the fixed tabbed header. Do not add a confirm dialog, a toast or HUD manager, an
 undo-offer window, a warning banner, or a modal key-owner interceptor.
 
 The only other window the app ever opens is the snap overlay drawn while snapping a window to a
@@ -328,14 +328,14 @@ third), and a new one is a design change, not a fix.
   the same input (Enter saves, empty words remove the alias, Esc goes back).
 - What still needs setting up leads the empty list under a "Needs setup" header (bun missing →
   "bun is not installed · Install from bun.sh"; Enter opens bun.sh). Nothing is drawn above the
-  line and the input never moves.
+  input, and the input never moves.
 - Prove these with the reducer (`./scripts/agentic/agent-cargo.sh test -p sk-one-window`,
   including `crates/sk-one-window/tests/replay.rs` and `tests/properties/`), the app tests in
   `enter_button_property_tests::ledger`, and owned-evaluator frames that show exactly one owned
   window: `bash scripts/agentic/one-window/run.sh` builds once, captures every chapter in
   `scripts/agentic/one-window/chapters/` and the typing, fast-navigation and views stress runs
   through `scripts/agentic/one-window-frames.ts`, and grades each frame (input never moves, the
-  34 pt line, a 28 pt header first, the focused row's fill and no bar, the 24 pt yellow tile, zero popups, ↵
+  fixed 38 pt band, a 28 pt header first, the focused row's fill and no bar, the 24 pt yellow tile, zero popups, ↵
   never returning to an earlier label while the text grows). A chapter's `.expect.json` fails any
   step that now shows a different header, ↵ label or view.
 
@@ -492,3 +492,5 @@ After every task, before responding to the user:
 - [ ] Run the smallest source, test, build, or runtime proof that can fail for the changed behavior.
 - [ ] Use `./scripts/agentic/agent-cargo.sh` (not bare `cargo`) for any cargo invocation while `./dev.sh` may be running.
 - [ ] Report any skipped verification and why it was skipped.
+
+Read [MEMORIES.md](MEMORIES.md) first: standing decisions for this project.

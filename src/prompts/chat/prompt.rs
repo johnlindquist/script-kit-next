@@ -121,6 +121,9 @@ pub struct ChatPrompt {
     /// Hosted empty state: replaces the stock starter chips with the
     /// hosting agent's own purpose line (flow sessions).
     pub(super) empty_state_note: Option<String>,
+    /// The draft's extras (spoilers, poll, quote, scheduled send) and the conversation's
+    /// find bar and keyboard focus.
+    pub(super) composer: super::composer::ChatComposer,
 }
 
 impl ChatPrompt {
@@ -226,6 +229,7 @@ impl ChatPrompt {
             pasted_text_tokens: Vec::new(),
             host_mode: ChatPromptHostMode::Standalone { mini: false },
             empty_state_note: None,
+            composer: Default::default(),
         }
     }
 
@@ -794,6 +798,9 @@ impl ChatPrompt {
                 return ChatMainInputKey::Handled;
             }
             return ChatMainInputKey::Input;
+        }
+        if let Some(taken) = self.composer_key(key, platform, shift, cx) {
+            return taken;
         }
         match resolve_chat_input_key_action_with_commands(
             key,

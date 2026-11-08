@@ -1326,7 +1326,7 @@ fn all_clipboard_actions_use_script_context_category() {
 // =========================================================================
 
 #[test]
-fn clipboard_image_has_more_actions_than_text() {
+fn clipboard_image_and_text_offer_type_specific_commands() {
     let text = ClipboardEntryInfo {
         id: "t".to_string(),
         content_type: ContentType::Text,
@@ -1344,13 +1344,6 @@ fn clipboard_image_has_more_actions_than_text() {
         frontmost_app_name: None,
     };
 
-    let text_actions = get_clipboard_history_context_actions(&text);
-    let img_actions = get_clipboard_history_context_actions(&img);
-
-    assert!(
-        img_actions.len() > text_actions.len(),
-        "Image should have more actions ({}) than text ({})",
-        img_actions.len(),
-        text_actions.len()
-    );
+    crate::actions::clipboard_inventory::assert_standard_actions(&text);
+    crate::actions::clipboard_inventory::assert_standard_actions(&img);
 }

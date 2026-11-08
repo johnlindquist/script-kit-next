@@ -370,8 +370,12 @@ impl ScriptListApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<MainMenuDispatchResult> {
-        if matches!(self.current_view, AppView::ScriptList) {
+        if matches!(self.current_view, AppView::ScriptList) && !self.root_search.query_is_current() {
+            // Finish the search for the next gesture. This Enter was observed
+            // against the old frame and is not authority to run a new occupant.
             self.flush_pending_main_menu_query(cx);
+            self.record_blocked_script_list_submit("main_menu_query_pending");
+            anyhow::bail!("main_menu_query_pending");
         }
         let observation = self.selected_row_dispatch_observation();
         self.set_main_menu_dispatch_observation(observation.clone());

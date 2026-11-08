@@ -182,6 +182,154 @@ fn append_transcript_actions(actions: &mut Vec<Action>, plan: ChatTranscriptActi
     }
 }
 
+// ── Composer actions ─────────────────────────────────────────────────
+
+/// What the draft and conversation hold when ⌘K opens, for the composer's actions.
+#[derive(Debug, Clone, Default)]
+pub struct ChatComposerFacts {
+    pub draft: String,
+    /// The selected words of the draft and their byte range.
+    pub selection: Option<(std::ops::Range<usize>, String)>,
+    pub poll_ready: bool,
+    /// Earlier messages that can be quoted, newest first: (message index, words).
+    pub earlier: Vec<(usize, String)>,
+    pub images: Vec<std::path::PathBuf>,
+    pub saved_replies: Vec<String>,
+    pub has_messages: bool,
+    pub scheduled: bool,
+}
+
+fn short(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= max {
+        line.to_string()
+    } else {
+        format!("{}…", line.chars().take(max).collect::<String>())
+    }
+}
+
+/// The composer's own actions: format or hide the selection, make a poll, quote an earlier
+/// message, attach an image, send later, keep the draft or the wording, find and summarize.
+/// None of them sends anything until the user sends.
+pub fn get_chat_composer_actions(facts: &ChatComposerFacts) -> Vec<Action> {
+    let mut out = Vec::new();
+    let has_draft = !facts.draft.trim().is_empty();
+    let act = |id: String, title: String, desc: &str, icon: IconName, section: &str| {
+        Action::new(
+            id,
+            title,
+            Some(desc.to_string()),
+            ActionCategory::ScriptContext,
+        )
+        .with_icon(icon)
+        .with_section(section)
+    };
+    if let Some((_, words)) = &facts.selection {
+        let w = short(words, 24);
+        out.push(act(
+            "chat:composer:bold".into(),
+            format!("Bold “{w}”"),
+            "Wrap the selected words in bold; the rest of the draft stays as it is",
+            IconName::Pencil,
+            "Selection",
+        ));
+        out.push(act(
+            "chat:composer:italic".into(),
+            format!("Italicize “{w}”"),
+            "Wrap the selected words in italics",
+            IconName::Pencil,
+            "Selection",
+        ));
+        out.push(act(
+            "chat:composer:spoiler".into(),
+            format!("Hide “{w}” as a spoiler"),
+            "Readers see a reveal control instead of the words",
+            IconName::EyeOff,
+            "Selection",
+        ));
+    }
+    if facts.poll_ready {
+        out.push(act("chat:composer:poll".into(), "Make a poll from this question".into(), "The question stays in the composer and each choice gets its own field; nothing is sent", IconName::Plus, "Draft"));
+    }
+    for (index, words) in facts.earlier.iter().take(4) {
+        out.push(act(
+            format!("chat:composer:quote:{index}"),
+            format!("Reply quoting “{}”", short(words, 40)),
+            "Attach that message as a quote above your draft",
+            IconName::MessageCircle,
+            "Draft",
+        ));
+    }
+    out.push(act(
+        "chat:composer:attach-copied".into(),
+        "Attach the copied image".into(),
+        "Attach an image from the clipboard to this reply",
+        IconName::File,
+        "Attach",
+    ));
+    for path in facts.images.iter().take(4) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
+        out.push(act(
+            format!("chat:composer:attach:{}", path.display()),
+            format!("Attach {name}"),
+            "Attach this recent image to the reply",
+            IconName::File,
+            "Attach",
+        ));
+    }
+    if has_draft {
+        for (label, at) in crate::prompts::chat_schedule_choices(chrono::Local::now()) {
+            out.push(act(
+                format!("chat:composer:schedule:{at}"),
+                format!("Send later · {label}"),
+                "Schedule this message instead of sending it now",
+                IconName::ArrowRight,
+                "Send later",
+            ));
+        }
+        out.push(act(
+            "chat:composer:save-draft".into(),
+            "Save draft for later".into(),
+            "Keep this unsent reply to reopen later; nothing is sent",
+            IconName::Pencil,
+            "Draft",
+        ));
+        out.push(act(
+            "chat:composer:save-reply".into(),
+            "Save as a reusable reply".into(),
+            "Keep this wording to insert in any conversation",
+            IconName::Star,
+            "Draft",
+        ));
+    }
+    for (i, reply) in facts.saved_replies.iter().take(3).enumerate() {
+        out.push(act(
+            format!("chat:composer:insert-reply:{i}"),
+            format!("Insert reply “{}”", short(reply, 32)),
+            "Add a saved reply to the draft",
+            IconName::Star,
+            "Draft",
+        ));
+    }
+    if facts.has_messages {
+        out.push(act(
+            "chat:composer:find".into(),
+            "Find in conversation".into(),
+            "Look for words in earlier messages; the draft stays",
+            IconName::MagnifyingGlass,
+            "Conversation",
+        ));
+        out.push(act(
+            "chat:composer:summarize".into(),
+            "Summarize the conversation".into(),
+            "Ask for a summary of the conversation so far",
+            IconName::MessageCircle,
+            "Conversation",
+        ));
+    }
+    out
+}
+
 // ── Chat route constants ─────────────────────────────────────────────
 
 pub const CHAT_CHANGE_MODEL_ACTION_ID: &str = "chat:change_model";

@@ -2,8 +2,8 @@
 // One-window frames harness: mounts the production main window (ScriptList) in the
 // owned evaluator (hidden Metal windows, GPU readback, owned GPUI key events only),
 // applies a step list, and writes per-step PNG/RGBA frames plus paint-bound measurements.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, lstatSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, lstatSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { claimOutput, validateOutputTarget, beginManagedTask, finalizeManagedTask, type OwnedCleanup } from "./artifact-lifecycle.ts";
 import { type ArtifactReference } from "./build-artifact.ts";
@@ -33,7 +33,7 @@ export interface SummonControl { family: "oneWindow"; operation: "summon" }
 export interface FocusWindowControl { family: "oneWindow"; operation: "focusWindow"; app: string; title: string }
 export type OneWindowControl = TalkToControl | SummonControl | FocusWindowControl | {family:"oneWindow";operation:"cursorBegin";handsFree?:boolean;inKit?:boolean;recoverableSample?:boolean} | {family:"oneWindow";operation:"shortcutOutside"} | {family:"oneWindow";operation:"cursorFinal";words:string};
 /** `click` names a painted node (its debug selector); the step clicks its center with an owned GPUI mouse event. */
-export interface Step { name: string; type?: string; append?: string; key?: string; click?: string; control?: OneWindowControl; waitMs?: number }
+export interface Step { name: string; type?: string; chipsFromType?: string[]; append?: string; key?: string; click?: string; control?: OneWindowControl; waitMs?: number }
 const MODIFIERS = new Set(["cmd", "ctrl", "alt", "shift"]);
 const NAMED_KEYS = new Set(["escape", "enter", "down", "up", "left", "right", "tab", "backspace", "space", "home", "end", "pageup", "pagedown"]);
 
@@ -52,7 +52,7 @@ export function parseSteps(value: unknown): Step[] {
   return value.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new EvaluationContractError("invalid_step", [String(index)]);
     const step = raw as Record<string, unknown>;
-    const unknown = Object.keys(step).filter(key => !["name", "type", "append", "key", "click", "control", "waitMs"].includes(key));
+    const unknown = Object.keys(step).filter(key => !["name", "type", "chipsFromType", "append", "key", "click", "control", "waitMs"].includes(key));
     if (unknown.length) throw new EvaluationContractError("unknown_step_field", unknown);
     if (typeof step.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(step.name) || names.has(step.name))
       throw new EvaluationContractError("invalid_or_duplicate_step_name", [String(step.name)]);
@@ -75,6 +75,10 @@ export function parseSteps(value: unknown): Step[] {
     for (const text of [step.type, step.append])
       if (text !== undefined && (typeof text !== "string" || !text.length || text.length > 256 || /[\n\r\t]/.test(text)))
         throw new EvaluationContractError("invalid_step_type_text", [step.name]);
+    if (step.chipsFromType !== undefined && (!Array.isArray(step.chipsFromType) || !step.chipsFromType.length ||
+      new Set(step.chipsFromType).size !== step.chipsFromType.length || step.chipsFromType.some(token => typeof token !== 'string' ||
+      !/^@[a-zA-Z0-9:_-]+$/.test(token) || typeof step.type !== 'string' || !(` ${step.type}`).includes(` ${token} `))))
+      throw new EvaluationContractError('invalid_typed_chip', [step.name]);
     if (step.key !== undefined) { if (typeof step.key !== "string") throw new EvaluationContractError("invalid_key_spec", [step.name]); parseKeySpec(step.key); }
     if (step.click !== undefined && (typeof step.click !== "string" || !step.click.length || step.click.length > 128))
       throw new EvaluationContractError("invalid_click_target", [step.name]);
@@ -82,10 +86,28 @@ export function parseSteps(value: unknown): Step[] {
       throw new EvaluationContractError("invalid_wait_ms", [step.name]);
     return { name: step.name, ...(step.type !== undefined ? { type: step.type as string } : {}),
       ...(step.append !== undefined ? { append: step.append as string } : {}),
+      ...(step.chipsFromType !== undefined ? {chipsFromType: step.chipsFromType as string[]} : {}),
       ...(step.key !== undefined ? { key: step.key as string } : {}), ...(step.click !== undefined ? { click: step.click as string } : {}),
       ...(step.control !== undefined ? { control: step.control as OneWindowControl } : {}),
       ...(step.waitMs !== undefined ? { waitMs: step.waitMs as number } : {}) };
   });
+}
+
+// Cmd-A selects editable words, not already attached chips. Derive the expected
+// sentence from the pre-key chips plus only tokens explicitly named by the chapter.
+// Neither dropped words nor unexpected attachments are accepted as normalization.
+export function typedInputMatches(step: Step, previous: string[], state: Json): boolean {
+  if (step.type === undefined) return true;
+  if (!previous.length && !step.chipsFromType?.length) return state.inputValue === step.type;
+  if (state.targetIdentity?.appViewVariant !== 'ScriptList' || state.oneWindow?.view) return false;
+  let words = ` ${step.type}`;
+  for (const token of step.chipsFromType ?? []) words = words.replace(` ${token} `, ' ');
+  words = words.slice(1);
+  const chips = [...new Set([...previous, ...(step.chipsFromType ?? [])])];
+  const suffix = chips.map(token=>`${token} `).join('');
+  const sentence = words + (words && !/\s$/.test(words) ? ' ' : '') + suffix;
+  return state.oneWindow.inputWords === words && state.inputValue === sentence &&
+    JSON.stringify(state.oneWindow.context?.map((c:Json)=>c.token)) === JSON.stringify(chips);
 }
 
 export function stepWaitMs(step: Step): number {
@@ -442,6 +464,28 @@ export function contactSheet(frames: readonly { label: string; image: RgbaImage 
   return sheet;
 }
 
+// The image budget may split a chapter across processes. Every runtime, including
+// its replayed prefix, independently observes the whole interaction from step 0.
+// Only its configured image samples consume image slots; prefix observations use
+// the same completed-frame API without image bytes. Never invent an earlier
+// label by copying it from another window's screenshot.
+function trajectorySample(index:number, name:string, pixels:boolean, capture:Awaited<ReturnType<OwnedEvaluationClient['captureFrame']>>):Json {
+  const {frame,layout,state,elements}=capture, nodes=paintNodes(layout).filter(isVisible);
+  const id=frame.target;
+  const input=nodes.find(n=>n.name==='main-view-input-shell')?.bounds ?? rect(layout.components?.find((n:Json)=>n.name==='MainViewInput')?.bounds);
+  const header=nodes.filter(n=>/^oneWindowSectionHeader:\d+$/.test(n.name)).sort((a,b)=>Number(a.name.split(':')[1])-Number(b.name.split(':')[1]))[0];
+  const row=nodes.filter(n=>n.name.startsWith('list-row:')).sort((a,b)=>a.bounds.y-b.bounds.y)[0];
+  const y=(r:Rect|undefined|null)=>r ? round(r).y : null;
+  if(!Array.isArray(elements.elements))throw new EvaluationContractError('missing_trajectory_elements');
+  return {index,name,pixels,owner:{pid:frame.pid,processInstanceId:frame.processInstanceId,sessionGeneration:frame.sessionGeneration,
+    windowId:id.windowId,windowGeneration:id.windowGeneration,binarySha256:frame.binarySha256,manifestSha256:frame.manifestSha256},
+    frameGeneration:id.frameGeneration,text:state.inputValue??'',label:elementText(elements.elements.find((e:Json)=>e.semanticId==='footer-action:run')),
+    view:state.oneWindow?.view??null,variant:id.appViewVariant,headerHeight:header?round(header.bounds).h:null,
+    firstRowId:row?.name.slice('list-row:'.length)??null,
+    beforeFirstRow:row && header && row.bounds.y>header.bounds.y+header.bounds.h+0.5 ? nodes.filter(n=>n.bounds.y>=header.bounds.y+header.bounds.h-0.5 && n.bounds.y<row.bounds.y && n.bounds.h>0).map(n=>({id:n.name,y:y(n.bounds),h:round(n.bounds).h})).slice(0,24):[],
+    inputY:y(input),headerY:y(header?.bounds),rowY:y(row?.bounds),height:layout.windowHeight??null,keptHeight:state.oneWindow?.heightPx??null};
+}
+
 // ---------------------------------------------------------------- runtime
 
 interface StepRecord {
@@ -503,7 +547,7 @@ function writeCaptureFiles(out: string, stem: string, capture: OwnedFrameCapture
 
 async function runRuntime(options: {
   runtime: number; plan: RuntimePlan; steps: Step[]; reference: ArtifactReference; claim: ReturnType<typeof claimOutput>;
-  out: string; records: StepRecord[]; frames: { label: string; image: RgbaImage }[]; fixture: string; nativeGlass: NativeGlass;
+  history: Json[]; out: string; records: StepRecord[]; frames: { label: string; image: RgbaImage }[]; fixture: string; nativeGlass: NativeGlass;
 }): Promise<OwnedCleanup> {
   const { runtime, plan, steps, reference, claim, out, records, frames, fixture, nativeGlass } = options;
   let client: OwnedEvaluationClient | undefined;
@@ -522,6 +566,9 @@ async function runRuntime(options: {
       const record: StepRecord = { index, name: step.name, step, runtime, captured: false, effects: [], dispatchTarget: "none", naturalFrame: null, popups: [], files: [] };
       const beforeTargets = new Set((await client.diagnose()).targets.map(instanceKey));
       const dispatchTo = openPopups.at(-1) ?? main;
+      const beforeType = step.type !== undefined ? await client.inspect(main) : undefined;
+      const previousChips: string[] = beforeType?.targetIdentity?.appViewVariant === 'ScriptList' && !beforeType.oneWindow?.view
+        ? (beforeType.oneWindow?.context ?? []).map((chip:Json)=>chip.token) : [];
       const actions = step.click !== undefined ? [await clickAction(client, main, step.click)] : actionsForStep(step);
       if (step.control) {
         const expected = (await client.inspect(main)).targetIdentity;
@@ -554,9 +601,12 @@ async function runRuntime(options: {
         if (!beforeTargets.has(instanceKey(target)) && !openPopups.some(popup => instanceKey(popup) === instanceKey(instance))) openPopups.push(instance);
       }
       for (let i = openPopups.length - 1; i >= 0; i--) if (!afterTargets.some(target => instanceKey(target) === instanceKey(openPopups[i]!))) openPopups.splice(i, 1);
+      const capture = await client.captureFrame(main, capturing);
+      options.history.push(trajectorySample(index, step.name, capturing, capture));
+      if (!capturing && !typedInputMatches(step, previousChips, capture.state)) throw new EvaluationContractError('replayed_input_value_differs_from_typed_text',[step.name]);
       if (capturing) {
         const stem = frameStem(index, step.name);
-        const capture = await client.captureFrame(main, true); images++;
+        images++;
         const headerElements = await client.query(main, "elements", { includeHeaders: true });
         const { image, files } = writeCaptureFiles(out, stem, capture);
         record.frame = { ...capture.frame, phaseDurationsMs: capture.phaseDurationsMs, capture: { width: capture.snapshot.capture?.width, height: capture.snapshot.capture?.height,
@@ -564,11 +614,11 @@ async function runRuntime(options: {
           headerElementsFrameGeneration: headerElements.targetIdentity?.frameGeneration ?? null };
         record.measurement = measureFrame({ layout: capture.layout, elements: capture.elements, headerElements, state: capture.state, image });
         record.inputValue = typeof capture.state.inputValue === "string" ? capture.state.inputValue : null;
-        if (step.type !== undefined && record.inputValue !== step.type) record.measurement.issues.push("input_value_differs_from_typed_text");
+        if (!typedInputMatches(step, previousChips, capture.state)) record.measurement.issues.push("input_value_differs_from_typed_text");
         record.files.push(...files);
         writeFileSync(join(out, `${stem}.capture.json`), JSON.stringify({ frame: capture.frame, state: capture.state, elements: capture.elements, headerElements, layout: capture.layout }, null, 1));
         record.files.push(`${stem}.capture.json`);
-        frames.push({ label: `${String(index).padStart(2, "0")} ${step.name}`, image: compositeOver(image) });
+        frames.push({ label: `Window ${runtime+1} · ${String(index).padStart(2, "0")} ${step.name}`, image: compositeOver(image) });
         for (const popup of openPopups) {
           const popupRecord: Json = { target: instanceKey(popup) };
           if (images >= OWNED_EVALUATION_LIMITS.maxRetainedImages) { popupRecord.captured = false; popupRecord.reason = "retained_image_budget"; }
@@ -599,7 +649,18 @@ async function runRuntime(options: {
       captured: false, effects: [], dispatchTarget: "none", naturalFrame: null, popups: [], files: [], error: code });
     if (error instanceof DriverLifecycleError) lifecycleCleanup = error.cleanup;
   }
-  if (client) { try { return await client.close(); } catch { return client.cleanup; } }
+  if (client) {
+    let closed:OwnedCleanup;
+    try { closed=await client.close(); } catch { return client.cleanup; }
+    if(process.env.COMPACT_EVIDENCE === '1' && closed.closed && !records.some(r=>r.runtime===runtime && r.error)) {
+      const session=resolve(client.driver.sessionDir), runtimeRoot=dirname(session);
+      if (basename(session)!=='session' || dirname(runtimeRoot)!==resolve(claim.root) || !basename(runtimeRoot).startsWith('runtime-'))
+        return {...closed,closed:false,failureCodes:[...closed.failureCodes,'unexpected-owned-session-directory']};
+      // Delete only the sandbox we just launched and closed; the claim/receipts remain.
+      try { rmSync(session,{recursive:true}); } catch {return {...closed,closed:false,failureCodes:[...closed.failureCodes,'owned-scratch-cleanup-failed']};}
+    }
+    return closed;
+  }
   return lifecycleCleanup ?? { resourcesAcquired: false, processExited: true, processGroupExited: true, streamsDrained: true,
     logWriterClosed: true, ownedWindowsClosed: null, referencesFinalized: false, closed: false, survivors: [], failureCodes: ["runtime_not_launched"] };
 }
@@ -630,9 +691,9 @@ export async function runFrames(argv: string[]): Promise<number> {
   const claim = claimOutput(validateOutputTarget({ repoRoot: REPOSITORY_ROOT, candidate: claimRoot, kind: "directory", probeId: "one-window-frames" }));
   const task = beginManagedTask(claim, "evidence-run", [reference]);
   const records: StepRecord[] = []; const frames: { label: string; image: RgbaImage }[] = []; const cleanups: OwnedCleanup[] = [];
-  const plans = planRuntimes(steps.length);
+  const plans = planRuntimes(steps.length), histories: Json[][]=plans.map(()=>[]);
   for (const [runtime, plan] of plans.entries()) {
-    cleanups.push(await runRuntime({ runtime, plan, steps, reference, claim, out, records, frames, fixture, nativeGlass }));
+    cleanups.push(await runRuntime({ runtime, plan, steps, reference, claim, out, records, frames, fixture, nativeGlass, history:histories[runtime]! }));
     if (records.some(record => record.error)) break;
   }
   let cleanup = aggregateCleanup(cleanups);
@@ -653,9 +714,9 @@ export async function runFrames(argv: string[]): Promise<number> {
   const receipt = {
     schemaVersion: 1, tool: "one-window-frames", command: "run", classification: pass ? "ok" : !cleanup.closed ? "invalid-cleanup" : "failed",
     startedAt, durationMs: Math.round(performance.now() - started), artifactReference: referencePath, fixture, nativeGlass,
-    proofLevel: "owned-production-runtime", evidence: "GPUI render readback of hidden owned windows; owned GPUI key events",
+    proofLevel: "owned-production-runtime", evidence: "GPUI render readback of hidden owned windows; per-runtime observed histories from step 0; pixel chunks are not one continuous recording",
     nativeExclusions: ["WindowServer composition", "AppKit glass material", "native footer capsules", "native focus", "OS IME", "global input"],
-    out, evaluatorClaim: claim.root, runtimes: plans.map((plan, runtime) => ({ runtime, replayedSteps: plan.replay, capturedSteps: plan.capture.map(i => steps[i]!.name), cleanupClosed: cleanups[runtime]?.closed ?? null })),
+    out, evaluatorClaim: claim.root, runtimes: plans.map((plan, runtime) => ({ runtime, replayedSteps: plan.replay, capturedSteps: plan.capture.map(i => steps[i]!.name), cleanupClosed: cleanups[runtime]?.closed ?? null, history:histories[runtime] })),
     frames: captured.map(record => ({ index: record.index, name: record.name, files: record.files, frameGeneration: record.frame?.target?.frameGeneration,
       naturalFrame: record.naturalFrame, effects: record.effects.map(effect => effect.effect?.kind), popups: record.popups, issues: record.measurement?.issues })),
     missing, errors, cleanup,

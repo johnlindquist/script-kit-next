@@ -134,9 +134,16 @@ struct RecordingBudget {
 #[cfg(any(test, feature = "owned-ui-evaluation"))]
 impl RecordingBudget {
     fn admit(&self, bytes: usize) -> Result<()> {
-        ensure!(self.frames < MAX_RECORDED_FRAMES, "recorded_frame_budget_exhausted");
         ensure!(
-            bytes > 0 && self.bytes.checked_add(bytes).is_some_and(|total| total <= MAX_RECORDED_BYTES),
+            self.frames < MAX_RECORDED_FRAMES,
+            "recorded_frame_budget_exhausted"
+        );
+        ensure!(
+            bytes > 0
+                && self
+                    .bytes
+                    .checked_add(bytes)
+                    .is_some_and(|total| total <= MAX_RECORDED_BYTES),
             "recorded_byte_budget_exhausted"
         );
         Ok(())
@@ -159,16 +166,24 @@ pub(crate) fn record_owned_frame(
     let retained = COMPLETED_FRAMES.with(|store| {
         let store = store.borrow();
         store.recording.admit(1)?;
-        store.frames.get(&identity.target.window_id).cloned().context("completed_frame_required")
+        store
+            .frames
+            .get(&identity.target.window_id)
+            .cloned()
+            .context("completed_frame_required")
     })?;
-    ensure!(retained.frame.identity == *identity, "capture_frame_identity_stale");
+    ensure!(
+        retained.frame.identity == *identity,
+        "capture_frame_identity_stale"
+    );
     validate_retained_frame(&retained, cx)?;
     ensure!(!retained.audit.is_blank_like(), "blank_image_rejected");
     let encoded = crate::platform::encode_screenshot_png(
         &retained.frame.image,
         retained.audit.clone(),
         OWNED_EVALUATION_LIMITS.max_png_bytes as usize,
-    ).map_err(|error| anyhow::anyhow!("recorded_frame_encode_failed: {error:?}"))?;
+    )
+    .map_err(|error| anyhow::anyhow!("recorded_frame_encode_failed: {error:?}"))?;
     let directory = root.join("recorded-frames");
     policy.require_owned_path(&directory)?;
     let bytes = encoded.png_data.len();
@@ -807,9 +822,15 @@ mod tests {
         assert!(empty.admit(0).is_err());
         assert!(empty.admit(MAX_RECORDED_BYTES).is_ok());
         assert!(empty.admit(MAX_RECORDED_BYTES + 1).is_err());
-        let full = RecordingBudget { frames: MAX_RECORDED_FRAMES, bytes: 1 };
+        let full = RecordingBudget {
+            frames: MAX_RECORDED_FRAMES,
+            bytes: 1,
+        };
         assert!(full.admit(1).is_err());
-        let last = RecordingBudget { frames: MAX_RECORDED_FRAMES - 1, bytes: MAX_RECORDED_BYTES - 1 };
+        let last = RecordingBudget {
+            frames: MAX_RECORDED_FRAMES - 1,
+            bytes: MAX_RECORDED_BYTES - 1,
+        };
         assert!(last.admit(1).is_ok());
         assert!(last.admit(2).is_err());
         assert!(last.admit(usize::MAX).is_err());

@@ -234,7 +234,10 @@ impl ScriptListApp {
                     .as_ref()
                     .is_some_and(|r| r.first_stroke.is_some());
                 let (id, label) = if rehearsing {
-                    ("shortcut:sequence", "Rehearsal only · not saved".to_string())
+                    (
+                        "shortcut:sequence",
+                        "Rehearsal only · not saved".to_string(),
+                    )
                 } else {
                     (id, label)
                 };
@@ -307,10 +310,15 @@ impl ScriptListApp {
             let mut rows = vec![Row::new("shortcut:back", "Back to recording · Tab or Esc")
                 .with_sub("Your proposed keys are kept; inspecting assignments never saves them")
                 .with_icon("arrow-left")];
-            rows.extend(self.shortcuts_in_use().into_iter().enumerate().map(|(i, (keys, owner))| {
-                Row::new(format!("shortcut:assigned:{i}"), format!("{keys} · {owner}"))
+            rows.extend(self.shortcuts_in_use().into_iter().enumerate().map(
+                |(i, (keys, owner))| {
+                    Row::new(
+                        format!("shortcut:assigned:{i}"),
+                        format!("{keys} · {owner}"),
+                    )
                     .with_icon("shortcut")
-            }));
+                },
+            ));
             return Some(("Existing shortcut assignments".into(), rows));
         }
         let caps = recording.keys.to_keycaps();
@@ -379,14 +387,19 @@ impl ScriptListApp {
         let target = if after == Panel::Assignments {
             EnterTarget::new("shortcut:inspect", "Back to recording")
         } else {
-            let recording = self.one_window_host.learns.shortcut.as_ref().unwrap();
+            let Some(recording) = self.one_window_host.learns.shortcut.as_ref() else {
+                return true;
+            };
             let caps = recording.keys.to_keycaps().concat();
             let for_script = matches!(recording.keys_for, KeysFor::Script(_));
             if recording.first_stroke.is_some() {
                 EnterTarget::new("shortcut:sequence", "Rehearsal only · not saved")
             } else if !recording.keys.is_complete() {
                 EnterTarget::new("shortcut:empty", "Record shortcut")
-            } else if let Some(owner) = (!for_script).then(|| self.one_window_shortcut_conflict(&recording.keys)).flatten() {
+            } else if let Some(owner) = (!for_script)
+                .then(|| self.one_window_shortcut_conflict(&recording.keys))
+                .flatten()
+            {
                 EnterTarget::new("shortcut:conflict", format!("Already used by {owner}"))
             } else if for_script {
                 EnterTarget::new("shortcut:use", format!("Use {caps}"))
@@ -435,7 +448,10 @@ impl ScriptListApp {
                 }
             }
         }
-        for r in crate::hotkey_health::snapshot().into_iter().filter(|r| r.registered()) {
+        for r in crate::hotkey_health::snapshot()
+            .into_iter()
+            .filter(|r| r.registered())
+        {
             if !out.iter().any(|(_, owner)| *owner == r.label) {
                 out.push((r.shortcut, r.label));
             }

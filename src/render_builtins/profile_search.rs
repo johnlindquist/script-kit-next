@@ -444,9 +444,9 @@ impl ScriptListApp {
                 trailing: Vec::new(),
             },
         );
-        let header = crate::components::main_view_chrome::MainViewHeaderChrome::canonical(
+        let header = crate::components::main_view_chrome::MainViewHeaderChrome::tabbed(
             menu_def,
-            self.render_main_view_slot_line(menu_def),
+            self.render_view_band(cx),
             input,
         );
         let divider = crate::components::main_view_chrome::MainViewDividerChrome {

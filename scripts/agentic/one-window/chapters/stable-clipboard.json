@@ -1,0 +1,8 @@
+[
+  {"name":"launcher", "waitMs":450},
+  {"name":"history-command", "type":"Clipboard History"},
+  {"name":"history", "key":"enter", "waitMs":450},
+  {"name":"history-actions", "key":"tab", "waitMs":200},
+  {"name":"history-unstaged", "key":"shift-tab"},
+  {"name":"back-to-launcher", "key":"escape"}
+]

@@ -869,6 +869,26 @@ fn jevs_first_place_is_listed_from_the_first_key_and_empty_places_take_no_row() 
 }
 
 #[test]
+fn an_older_host_rebuild_is_not_typing_or_a_selection() {
+    in_launcher("stale_host_rebuild", 0, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        type_into_launcher(cx, window, &app, "chat");
+        wait(cx, 80);
+        key(&app, cx, Key::Down);
+        app.update(cx, |app,cx| {
+            let prior = app.one_window.list().current_row().map(|r| r.key);
+            let selected = app.main_menu_selection_intent().clone();
+            let (rows, _, owned) = app.one_window_list(Vec::new(), Vec::new(), "cha", cx);
+            assert!(owned && rows.is_empty());
+            assert_eq!(app.one_window.text(), "chat");
+            app.one_window_published(cx);
+            assert_eq!(app.main_menu_selection_intent(), &selected);
+            assert_eq!(app.one_window.list().current_row().map(|r| r.key), prior);
+        });
+    });
+}
+
+#[test]
 fn a_stale_jev_row_never_runs() {
     let (stale, ran_while_stale, fresh, ran) = in_launcher("stale_jev_row", 0, |cx| {
         let (app, window) = launcher(cx, Jev::Reading);
@@ -899,13 +919,9 @@ fn a_stale_jev_row_never_runs() {
         ran_while_stale, None,
         "a row read from older words never runs"
     );
-    let (fresh, fresh_stale) = fresh.expect("Jev answered the new words");
+    let (_, fresh_stale) = fresh.expect("Jev answered the new words");
     assert!(!fresh_stale);
-    assert_eq!(
-        ran.as_deref(),
-        Some(fresh.as_str()),
-        "the held Enter ran the fresh answer"
-    );
+    assert_eq!(ran, None, "an ignored stale shortcut must not queue the fresh answer");
 }
 
 #[test]
@@ -985,6 +1001,13 @@ fn cmd_2_on_a_failed_reading_asks_jev_again() {
         type_into_launcher(cx, window, &app, "book a table");
         wait(cx, 400);
         let before = oracle.asked.load(Ordering::SeqCst);
+        assert_eq!(
+            key(&app, cx, Key::CmdDigit(2)),
+            (false, true),
+            "a newly arrived failure guards its retry shortcut"
+        );
+        assert_eq!(oracle.asked.load(Ordering::SeqCst), before);
+        wait(cx, ENTER_GUARD_MS);
         key(&app, cx, Key::CmdDigit(2));
         wait(cx, 400);
         (before, oracle.asked.load(Ordering::SeqCst))
@@ -1091,3 +1114,6 @@ mod favorites;
 
 #[path = "ui_window_enter_button_property_tests_processes.rs"]
 mod processes;
+
+#[path = "ui_window_enter_button_property_tests_prompts.rs"]
+mod prompts;

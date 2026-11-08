@@ -1,0 +1,11 @@
+[
+  {"name":"launcher","waitMs":300},
+  {"name":"history-command","type":"Clipboard History"},
+  {"name":"history","key":"enter","waitMs":400},
+  {"name":"clip-actions","key":"tab"},
+  {"name":"selection-actions","key":"tab"},
+  {"name":"copy-actions","key":"tab"},
+  {"name":"selection-again","key":"shift-tab"},
+  {"name":"explicit-question","key":"enter","waitMs":200},
+  {"name":"back-to-history","key":"escape","waitMs":200}
+]

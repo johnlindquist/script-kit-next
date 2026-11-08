@@ -199,6 +199,142 @@ impl Evaluator {
                 };
                 chat::drive_sdk_chat_fixture(&prompt, control, action, &mut cx)?;
             }
+            FixtureControl::OneWindow(
+                crate::protocol::OneWindowFixtureCommand::ObserveUnchangedPermissionRequest {},
+            ) => {
+                ensure!(
+                    mounted.fixture_id == "main.launcher-basics",
+                    "launcher_permissions_fixture_required"
+                );
+                let kind = crate::permissions_wizard::PermissionKind::ScreenRecording;
+                // Process-local facts in this owned evaluator only, never TCC.
+                crate::permissions::record(
+                    kind,
+                    crate::platform::permiso_detect::PermissionStatus::Denied,
+                );
+                crate::permissions::note_requested(kind);
+            }
+            FixtureControl::OneWindow(
+                crate::protocol::OneWindowFixtureCommand::ReportScriptFailure {},
+            ) => {
+                ensure!(
+                    mounted.fixture_id == "main.launcher-ready",
+                    "launcher_fixture_required"
+                );
+                let RootOwner::Main(main) = &mounted.owner else {
+                    anyhow::bail!("launcher_main_required")
+                };
+                let path = self.bootstrap.root.join("scripts/Fixture Failure.ts");
+                crate::runtime_policy::owned_evaluation()
+                    .context("owned_storage_required")?
+                    .require_owned_path(&path)?;
+                use std::io::Write as _;
+                std::fs::File::create_new(&path)?
+                    .write_all(b"throw new Error('Fixture example failed');\n")?;
+                main.update(&mut **self.cx.app.borrow_mut(), |app, cx| {
+                    app.handle_prompt_message(
+                        crate::PromptMessage::ScriptError {
+                            error_message: "Fixture example failed".into(),
+                            stderr_output: None,
+                            exit_code: Some(1),
+                            stack_trace: None,
+                            script_path: path.to_string_lossy().into_owned(),
+                            suggestions: Vec::new(),
+                        },
+                        cx,
+                    )
+                });
+            }
+            FixtureControl::OneWindow(crate::protocol::OneWindowFixtureCommand::DetachedTray {
+                title,
+                expected_menu,
+            }) => {
+                ensure!(
+                    mounted.fixture_id == "main.launcher-ready"
+                        && self.cx.owned_hidden_observation().installed,
+                    "owned_launcher_required"
+                );
+                let RootOwner::Main(main) = &mounted.owner else {
+                    anyhow::bail!("owned_main_required")
+                };
+                let (mut report, selection) = {
+                    let cx = self.cx.app.borrow();
+                    let app = main.read(&cx);
+                    ensure!(
+                        app.main_services.owned_sources().is_some(),
+                        "owned_sources_required"
+                    );
+                    crate::tray::owned_menu::observe(
+                        &app.config,
+                        title.as_deref(),
+                        expected_menu.as_deref(),
+                    )?
+                };
+                use crate::tray::TrayMenuAction as Action;
+                let boundary = match selection {
+                    None => "native menu readback",
+                    Some(Action::OpenAbout) => {
+                        let idle = std::sync::Arc::new(std::sync::RwLock::new(
+                            crate::updates::UpdateState::Idle,
+                        ));
+                        main.update(&mut **self.cx.app.borrow_mut(), |app, cx| {
+                            app.open_about_surface(idle, cx)
+                        });
+                        "About view; no native activation"
+                    }
+                    Some(Action::OpenAgentChat) => {
+                        main.update(&mut **self.cx.app.borrow_mut(), |app, cx| {
+                            app.mark_opened_directly("tray");
+                            app.one_window_open_chat(
+                                crate::one_window::chat_entry::ChatEntry::quick(),
+                                cx,
+                            );
+                        });
+                        "quick chat view; no message sent"
+                    }
+                    Some(Action::OpenNotes) => {
+                        mounted.handle.update(
+                            &mut **self.cx.app.borrow_mut(),
+                            |_, window, cx| {
+                                main.update(cx, |app, cx| {
+                                    app.open_note_in_editor(
+                                        crate::notes::NoteTarget::Today,
+                                        crate::DayPageBack::Leave,
+                                        window,
+                                        cx,
+                                    )
+                                })
+                            },
+                        )??;
+                        "Today in the note editor; no desktop window shown"
+                    }
+                    Some(Action::ReloadScripts) => {
+                        main.update(
+                            &mut **self.cx.app.borrow_mut(),
+                            super::everyday::reload_owned_scripts,
+                        )?;
+                        "owned script folder re-read; inspect results to verify indexing"
+                    }
+                    Some(Action::OpenCurrentAppCommands | Action::OpenScriptKit) => {
+                        "native menu event only; no foreground app inspected or activated"
+                    }
+                    Some(_) => anyhow::bail!("unexpected_owned_tray_action"),
+                };
+                report["boundary"] = json!(boundary);
+                explicit_observation = Some(report);
+            }
+            FixtureControl::OneWindow(crate::protocol::OneWindowFixtureCommand::CheckSnippet {
+                fragments,
+            }) => {
+                ensure!(
+                    matches!(
+                        mounted.fixture_id.as_str(),
+                        "main.launcher-ready" | "main.clipboard-history"
+                    ) && self.cx.owned_hidden_observation().installed,
+                    "owned_snippet_workspace_required"
+                );
+                explicit_observation = Some(super::everyday::check_snippet(fragments)?);
+            }
             FixtureControl::Theme(command) => {
                 ensure!(
                     mounted.fixture_id == "main.theme-chooser",
@@ -253,6 +389,103 @@ impl Evaluator {
                 main.update(&mut **self.cx.app.borrow_mut(), |app, cx| {
                     app.cursor_fixture_final(words, cx)
                 })?;
+            }
+            FixtureControl::OneWindow(
+                crate::protocol::OneWindowFixtureCommand::TypeChatAtCadence { interval_ms },
+            ) => {
+                explicit_observation = Some(self.paced_chat_keys(
+                    request_id,
+                    target,
+                    expected,
+                    &mounted,
+                    interval_ms,
+                )?);
+            }
+            FixtureControl::OneWindow(
+                crate::protocol::OneWindowFixtureCommand::FinishAppIndex {},
+            ) => {
+                ensure!(
+                    mounted.fixture_id == "main.launcher-cold",
+                    "cold_catalogue_fixture_required"
+                );
+                let RootOwner::Main(main) = &mounted.owner else {
+                    anyhow::bail!("launcher_main_required")
+                };
+                let path = self.bootstrap.root.join("superwhisper.app");
+                main.update(
+                    &mut **self.cx.app.borrow_mut(),
+                    |app, cx| -> anyhow::Result<()> {
+                        ensure!(
+                            app.main_services.owned_sources().is_some()
+                                && !app.apps.iter().any(|a| a.path == path),
+                            "not_a_pending_fixture_catalogue"
+                        );
+                        let mut apps = app.apps.clone();
+                        apps.push(crate::app_launcher::AppInfo {
+                            name: "superwhisper".into(),
+                            path,
+                            bundle_id: None,
+                            icon: None,
+                        });
+                        // Two newly indexed same-name apps with different paths compete
+                        // for the exact word in the chat aim regression. Only fixture data
+                        // is synthetic; ranking, publication and activation are production.
+                        if let Some(root) = apps
+                            .last()
+                            .and_then(|a| a.path.parent())
+                            .map(std::path::Path::to_path_buf)
+                        {
+                            for parent in ["personal", "work"] {
+                                apps.push(crate::app_launcher::AppInfo {
+                                    name: "chat".into(),
+                                    path: root.join(parent).join("chat.app"),
+                                    bundle_id: None,
+                                    icon: None,
+                                });
+                            }
+                        }
+                        app.commit_main_menu_results_refresh("apps", None, cx, |app, cx| {
+                            app.complete_root_app_catalog(apps, std::time::Duration::ZERO, cx);
+                            true
+                        });
+                        Ok(())
+                    },
+                )?;
+            }
+            FixtureControl::OneWindow(
+                crate::protocol::OneWindowFixtureCommand::ObserveAccessibility { granted },
+            ) => {
+                ensure!(
+                    mounted.fixture_id == "main.launcher-basics",
+                    "launcher_permissions_fixture_required"
+                );
+                let RootOwner::Main(main) = &mounted.owner else {
+                    anyhow::bail!("launcher_main_required")
+                };
+                main.update(
+                    &mut **self.cx.app.borrow_mut(),
+                    |app, cx| -> anyhow::Result<()> {
+                        let crate::MainServices::OwnedFixtures(sources) = &mut app.main_services
+                        else {
+                            anyhow::bail!("owned_permissions_required")
+                        };
+                        let pair = std::sync::Arc::make_mut(sources)
+                            .permissions
+                            .iter_mut()
+                            .find(|(k, _)| {
+                                *k == crate::permissions_wizard::PermissionKind::Accessibility
+                            })
+                            .context("accessibility_fixture_absent")?;
+                        pair.1 = if granted {
+                            crate::platform::permiso_detect::PermissionStatus::Authorized
+                        } else {
+                            crate::platform::permiso_detect::PermissionStatus::Denied
+                        };
+                        // Only the detector changed. The launcher's regular poll observes it.
+                        let _ = cx;
+                        Ok(())
+                    },
+                )?;
             }
             FixtureControl::OneWindow(
                 crate::protocol::OneWindowFixtureCommand::ShortcutOutside {},

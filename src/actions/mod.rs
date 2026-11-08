@@ -38,14 +38,15 @@ pub use builders::{
     get_note_switcher_actions, get_notes_command_bar_actions,
 };
 #[allow(unused_imports)]
-pub(crate) use builders::{
-    get_global_actions, get_script_context_actions, get_scriptlet_context_actions_with_custom,
-};
-#[allow(unused_imports)]
 // Used by actions builder tests; the legacy AI window consumer is gone.
 pub use builders::{
-    to_deeplink_name, ChatModelInfo, ChatPromptInfo, ClipboardEntryInfo, FileSearchDirectoryInfo,
-    FileSearchSortMode, NewChatModelInfo, NewChatPresetInfo, NoteSwitcherNoteInfo, NotesInfo,
+    get_chat_composer_actions, readable_sentences, to_deeplink_name, ChatComposerFacts,
+    ChatModelInfo, ChatPromptInfo, ClipboardEntryInfo, FileSearchDirectoryInfo, FileSearchSortMode,
+    NewChatModelInfo, NewChatPresetInfo, NoteSwitcherNoteInfo, NotesInfo,
+};
+#[allow(unused_imports)]
+pub(crate) use builders::{
+    get_global_actions, get_script_context_actions, get_scriptlet_context_actions_with_custom,
 };
 pub use command_bar::{CommandBar, CommandBarConfig};
 #[allow(unused_imports)] // Used by the binary target through include!()-ed app_impl code.

@@ -33,6 +33,15 @@ impl ScriptListApp {
         let key = event.keystroke.key.as_str();
         let has_cmd = event.keystroke.modifiers.platform;
 
+        if has_cmd
+            && crate::ui_foundation::is_key_k(key)
+            && matches!(self.current_view, AppView::SelectPrompt { .. } | AppView::TemplatePrompt { .. })
+        {
+            if self.dispatch_actions_toggle_for_current_view(window, cx, "prompt_context") {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if has_cmd && crate::ui_foundation::is_key_k(key) && self.sdk_actions.is_some() {
             self.toggle_arg_actions(cx, window);
             return;
@@ -50,6 +59,41 @@ impl ScriptListApp {
     /// Keys in the main input while an SDK chat or Ask AI is on screen: the
     /// main input is the chat's composer, so the chat's own grammar resolves
     /// each key and edits fall through to the input.
+    /// Tab in a chat hosted under the main input: focus moves to the conversation.
+    pub(crate) fn chat_tab_to_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.show_actions_popup {
+            return false;
+        }
+        let AppView::ChatPrompt { entity, .. } = &self.current_view else {
+            return false;
+        };
+        let entity = entity.clone();
+        if !entity.read(cx).host_mode().composes_in_main_input()
+            || entity.read(cx).composer().transcript_focus.is_some()
+        {
+            return false;
+        }
+        let outcome = entity.update(cx, |chat, cx| chat.handle_main_input_key("tab", false, false, cx));
+        if !matches!(outcome, prompts::ChatMainInputKey::FocusTranscript) {
+            return false;
+        }
+        self.focus_handle.focus(window, cx);
+        self.focused_input = FocusedInput::None;
+        cx.notify();
+        true
+    }
+
+    /// Tab in the naming prompt moves between the display name and the filename. Mirrored in
+    /// simulate_key_dispatch.rs and the main window's Tab interceptor; keep them in lockstep.
+    pub(crate) fn naming_prompt_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        let AppView::NamingPrompt { entity, .. } = &self.current_view else {
+            return false;
+        };
+        entity.update(cx, |prompt, cx| prompt.toggle_field_focus(cx));
+        cx.notify();
+        true
+    }
+
     fn other_prompt_shell_handle_key_chat(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -88,10 +132,43 @@ impl ScriptListApp {
             return;
         };
         let entity = entity.clone();
+        // A conversation turn has keyboard focus (Tab from the composer): arrows move it, and
+        // anything else goes back to the composer with the draft as it was.
+        if entity.read(cx).composer().transcript_focus.is_some() {
+            let (handled, back) = entity.update(cx, |chat, cx| {
+                let handled = chat.handle_transcript_key(
+                    key,
+                    key_char,
+                    modifiers.platform,
+                    modifiers.shift,
+                    cx,
+                );
+                (handled, chat.composer().transcript_focus.is_none())
+            });
+            if back {
+                self.focus_main_filter(window, cx);
+                let draft = entity.read(cx).draft_text().to_string();
+                if draft != self.filter_text {
+                    self.set_filter_text_immediate(draft, window, cx);
+                }
+            }
+            if handled {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         let outcome = entity.update(cx, |chat, cx| {
             chat.handle_main_input_key(key, modifiers.platform, modifiers.shift, cx)
         });
         match outcome {
+            prompts::ChatMainInputKey::FocusTranscript => {
+                // The draft stays in the composer; keyboard focus moves onto the conversation.
+                self.focus_handle.focus(window, cx);
+                self.focused_input = FocusedInput::None;
+                cx.stop_propagation();
+                cx.notify();
+            }
             prompts::ChatMainInputKey::Handled => cx.stop_propagation(),
             prompts::ChatMainInputKey::Submit => {
                 self.submit_chat_prompt_draft(&entity, window, cx);
@@ -441,10 +518,10 @@ impl ScriptListApp {
         crate::components::emit_prompt_chrome_audit(
             &crate::components::PromptChromeAudit::minimal_list(
                 "render_prompts::select",
-                self.has_nonempty_sdk_actions(),
+                entity.read(cx).multiple || self.has_nonempty_sdk_actions(),
             ),
         );
-        let context = self.prompt_header_context();
+        let context = self.view_band_snapshot(cx);
         entity.update(cx, |prompt, _cx| prompt.set_header_context(context));
         self.render_entity_owned_prompt_host(
             entity,
@@ -523,7 +600,7 @@ impl ScriptListApp {
         crate::components::emit_prompt_chrome_audit(
             &crate::components::PromptChromeAudit::minimal_list(
                 "render_prompts::template",
-                self.has_nonempty_sdk_actions(),
+                self.has_nonempty_sdk_actions() || !entity.read(cx).defaults_actions(entity.entity_id().as_u64()).is_empty(),
             ),
         );
         let hints = crate::components::template_prompt_hints();

@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 246aed83010cc6af0e10b86e720e6b24dc4bbd121d18755c515ad86f04d74a22 # shrinks to aimed = 0, delay = 0, reverse = false
+cc d7f94bbaf20a56868bdda68e1aff185f7421221b6afdc5f3be303d34bf6e3a55 # shrinks to schedule = [(7, 0, 0), (9, 0, 0), (6, 0, 0)]
+cc 059429c948c7b5d387f6c0873ee27df95407981348c375c66c0efb57a02351c7 # shrinks to schedule = [(7, 0, 0), (1, 0, 0), (6, 0, 0)]
+cc d12f83338f9f4c2cfa21c79d14f9cf89865dfed6fc5316d121d1eae2fa8b65e4 # shrinks to schedule = [(0, 0, 0), (0, 0, 0), (2, 0, 1), (8, 2, 0), (13, 0, 0)]

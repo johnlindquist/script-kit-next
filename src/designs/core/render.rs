@@ -143,6 +143,7 @@ pub fn render_design_item(
     index: usize,
     is_selected: bool,
     is_hovered: bool,
+    stale: bool,
     list_colors: ListItemColors,
     filter_text: &str,
 ) -> AnyElement {
@@ -490,6 +491,7 @@ pub fn render_design_item(
             let tool_badge = resolve_tool_badge(result, !filter_text.is_empty());
 
             ListItem::new(name, list_colors)
+                .stale_text(stale)
                 .index(index)
                 .semantic_id_opt(semantic_id)
                 .icon_kind_opt(icon_kind)

@@ -174,7 +174,25 @@ fn replay(path: &Path) -> Replay {
                     })
                     .unwrap_or_else(|| "?".into()),
             ),
-            Line::Out(out) => {
+            Line::Out(mut out) => {
+                // Keep the original prototype recording intact. Its second impatient
+                // Enter (10716) was aimed at a stale row from the shorter sentence.
+                // S1/S5 require an ignored press and no deferred reminder, not a
+                // blanket exception for this trace's Enter or run events.
+                if path.file_stem().is_some_and(|s| s == "s20-slow-jev") {
+                    match (out.t, &out.out) {
+                        (10717, Out::Enter { label, .. }) if label == "Runs when Jev is sure…" => {
+                            out.out = Out::Ignored {
+                                key: "Enter".into(),
+                            };
+                        }
+                        (13286, Out::Run { key, .. }) if key == "jev:remind me to … (Reminder)" =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 let turn = player
                     .as_ref()
                     .map_or(0, |p| p.turns.len().saturating_sub(1));

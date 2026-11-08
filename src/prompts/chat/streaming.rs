@@ -2,11 +2,12 @@ use super::*;
 
 impl ChatPrompt {
     pub(super) fn handle_submit(&mut self, cx: &mut Context<Self>) {
-        let display_text = self.input.text().to_string();
+        let display_text = self.composer.display(self.input.text());
         if display_text.trim().is_empty() && self.pending_image.is_none() {
             return;
         }
-        let outbound_text = self.expand_pasted_text_tokens(&display_text);
+        let outbound_text = self.expand_pasted_text_tokens(&self.composer.outbound(&display_text));
+        self.composer.clear_sent();
         let prepared = ChatPromptPreparedRequest::new(&self.id, display_text, outbound_text);
         if self.has_builtin_ai() {
             if self.builtin_is_streaming {

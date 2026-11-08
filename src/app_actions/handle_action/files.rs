@@ -1128,6 +1128,38 @@ impl ScriptListApp {
     ) -> DispatchOutcome {
         let trace_id = &dctx.trace_id;
         let action_id = action_id.strip_prefix("file:").unwrap_or(action_id);
+        if let Some(index) = action_id
+            .strip_prefix("speak_sentence:")
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            let Ok(path) =
+                self.resolve_file_action_path(crate::action_helpers::extract_path_for_reveal)
+            else {
+                self.notice_failed("Couldn't read it aloud: select the file again", cx);
+                return DispatchOutcome::success();
+            };
+            let sentence = crate::actions::readable_sentences(std::path::Path::new(&path))
+                .into_iter()
+                .nth(index);
+            let Some(sentence) = sentence else {
+                self.notice_failed("Couldn't read it aloud: the file changed", cx);
+                return DispatchOutcome::success();
+            };
+            let spoken = crate::runtime_policy::check(crate::runtime_policy::ExternalEffect::Process)
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    execute_script_dispatch_say_command(sentence, None).map_err(|e| e.to_string())
+                });
+            match spoken {
+                Ok(()) => self.one_window_notice(
+                    crate::line_notice::INFO,
+                    format!("Reading sentence {} aloud", index + 1),
+                    cx,
+                ),
+                Err(e) => self.notice_failed(format!("Couldn't read it aloud: {e}"), cx),
+            }
+            return DispatchOutcome::success();
+        }
         match action_id {
             "reveal_in_finder" => {
                 let Some(reveal_action) = FileSearchRevealHandlerAction::from_action_id(action_id)

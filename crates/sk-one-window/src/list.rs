@@ -26,6 +26,20 @@ pub struct JevSlot {
     pub stale: bool,
 }
 
+impl JevSlot {
+    /// A remote reading can contain arbitrary quoted prose. Do not reword it
+    /// as a current plan when the input changes; keep its place, not its claim.
+    pub fn displayed_title(&self) -> Option<&str> {
+        self.row.as_ref().map(|row| {
+            if self.stale && !row.key.starts_with("down:") {
+                words::UNDERSTANDING
+            } else {
+                &row.title
+            }
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct JevSlots {
     slots: Vec<JevSlot>,
@@ -73,6 +87,11 @@ impl JevSlots {
         }
         for slot in &mut self.slots {
             slot.stale = slot.row.is_some();
+            // The action remains unarmed. Its local template, however, must
+            // never quote a previous prefix beside the live input.
+            if let Some(row) = slot.row.as_mut().filter(|r| r.key == "down:model") {
+                row.title = ask_model_title(text);
+            }
         }
     }
 
@@ -234,18 +253,22 @@ pub fn unsure(held: &Row, rows: &[Row]) -> bool {
     }
 }
 
-/// What Jev's reserved rows become when it doesn't answer. None is a reading of the sentence and
-/// none needs Jev; the first is where Enter already was.
-pub fn down_rows(text: &str) -> Vec<Row> {
+fn ask_model_title(text: &str) -> String {
     let t = text.trim();
-    let said: String = if t.chars().count() > 44 {
+    let said: String = if t.chars().take(45).count() > 44 {
         let head: String = t.chars().take(43).collect();
         format!("{head}…")
     } else {
         t.to_string()
     };
+    format!("Ask the model: “{said}”")
+}
+
+/// What Jev's reserved rows become when it doesn't answer. None is a reading of the sentence and
+/// none needs Jev; the first is where Enter already was.
+pub fn down_rows(text: &str) -> Vec<Row> {
     vec![
-        Row::new("down:model", format!("Ask the model: “{said}”")).with_icon("ask"),
+        Row::new("down:model", ask_model_title(text)).with_icon("ask"),
         Row::new("down:retry", "Ask Jev again")
             .with_icon("again")
             .with_act(RowAct::AskJevAgain),
@@ -299,6 +322,14 @@ impl Item {
     }
 }
 
+// Keep order, never a saved command to execute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    Name(String),
+    Pin(String),
+    Jev(usize),
+}
+
 /// What the list shows and where Enter points.
 #[derive(Clone, Debug, Default)]
 pub struct ListState {
@@ -319,6 +350,7 @@ pub struct ListState {
     pub steady: Steady,
     /// The Owner is decided: only the pinned row shows.
     pub owned: bool,
+    painted: Vec<(Place, String)>,
 }
 
 impl ListState {
@@ -342,6 +374,7 @@ impl ListState {
 
     /// The input changed.
     pub fn on_text(&mut self, text: &str) {
+        self.painted.clear();
         self.text = text.to_string();
         self.sel = 0;
         self.held = None;
@@ -351,6 +384,16 @@ impl ListState {
 
     /// Selectable rows in order, without headers.
     pub fn visible(&self) -> Vec<Item> {
+        if self.owned || self.painted.is_empty() {
+            return self.ranked_visible();
+        }
+        self.layout()
+            .into_iter()
+            .filter(|item| !item.is_header())
+            .collect()
+    }
+
+    fn ranked_visible(&self) -> Vec<Item> {
         let mut out: Vec<Item> = (0..self.pinned.len()).map(Item::Pinned).collect();
         if !self.has_text() || self.owned {
             return out;
@@ -395,7 +438,99 @@ impl ListState {
 
     /// The list as drawn: headers in place. The first item is always a header.
     pub fn layout(&self) -> Vec<Item> {
-        let visible = self.visible();
+        let ranked = self.ranked_layout();
+        if self.owned || self.painted.is_empty() {
+            return ranked;
+        }
+        let mut candidates = self.places(&ranked);
+        if candidates.is_empty() {
+            return ranked;
+        }
+        // Preserve consecutive groups as well as identities. Inserting even a
+        // non-selectable header ahead of a row changes what a click would hit.
+        let mut ordered = Vec::with_capacity(candidates.len());
+        for (place, heading) in &self.painted {
+            if let Some(i) = candidates.iter().position(|(p, _, _)| p == place) {
+                let (_, _, item) = candidates.remove(i);
+                ordered.push((heading.clone(), item));
+            }
+        }
+        ordered.extend(
+            candidates
+                .into_iter()
+                .map(|(_, heading, item)| (heading, item)),
+        );
+        let mut out = Vec::with_capacity(ranked.len());
+        let mut last = None;
+        for (heading, item) in ordered {
+            if last.as_ref() != Some(&heading) {
+                out.push(Item::Header(heading.clone()));
+                last = Some(heading);
+            }
+            out.push(item);
+        }
+        out
+    }
+
+    fn places(&self, items: &[Item]) -> Vec<(Place, String, Item)> {
+        let mut heading = String::new();
+        items
+            .iter()
+            .filter_map(|item| {
+                let place = match item {
+                    Item::Header(h) => {
+                        heading.clone_from(h);
+                        return None;
+                    }
+                    Item::Name(i) => Place::Name(self.names.get(*i)?.key.clone()),
+                    Item::Pinned(i) => Place::Pin(self.pinned.get(*i)?.key.clone()),
+                    Item::Slot(i) => Place::Jev(*i),
+                };
+                Some((place, heading.clone(), item.clone()))
+            })
+            .collect()
+    }
+
+    /// Preserve the actual fresh rows that owned committed numbered places.
+    /// A superseded response may fill a still-empty place, not replace an action
+    /// the user just read. Old-prefix (stale) rows are not current authority.
+    pub(super) fn committed_readings(&self) -> Vec<Row> {
+        self.painted
+            .iter()
+            .filter_map(|(place, _)| {
+                let Place::Jev(i) = place else {
+                    return None;
+                };
+                let slot = self.jev.get(*i)?;
+                (!slot.stale).then(|| slot.row.clone()).flatten()
+            })
+            .collect()
+    }
+
+    pub(super) fn has_offered_places(&self) -> bool {
+        !self.painted.is_empty()
+    }
+
+    pub(super) fn name_was_committed(&self, key: &str) -> bool {
+        self.painted
+            .iter()
+            .any(|(place, _)| matches!(place, Place::Name(k) if k == key))
+    }
+
+    pub(super) fn commit_places(&mut self, freeze: bool) {
+        if !freeze {
+            self.painted.clear();
+            return;
+        }
+        self.painted = self
+            .places(&self.layout())
+            .into_iter()
+            .map(|(place, h, _)| (place, h))
+            .collect();
+    }
+
+    fn ranked_layout(&self) -> Vec<Item> {
+        let visible = self.ranked_visible();
         let mut out = Vec::with_capacity(visible.len() + 2);
         let mut jev_head = false;
         for (ix, item) in visible.iter().enumerate() {
@@ -517,6 +652,25 @@ impl ListState {
                         } else {
                             words::ENTER_WAIT
                         };
+                        if let Some(slot) = self.jev.get(i).filter(|s| self.stale_holds && s.stale)
+                        {
+                            // A known offline action already named its place. Keep its local
+                            // caption (re-quoted for the live input) but not its authority.
+                            // A remote reading, including a stand-in from an empty *answer*,
+                            // still waits for the typing pause: do not flash its proposed name.
+                            let caption = slot
+                                .row
+                                .as_ref()
+                                .filter(|r| {
+                                    self.jev.down_for.is_some()
+                                        && matches!(
+                                            r.key.as_str(),
+                                            "down:model" | "down:retry" | "down:note"
+                                        )
+                                })
+                                .map_or(label, |r| r.title.as_str());
+                            return EnterTarget::stale_reading(id, caption);
+                        }
                         EnterTarget::new(id, label)
                     }
                     Some(row) if self.asking => EnterTarget::new(id, words::ask_again(&row.title)),
@@ -612,7 +766,23 @@ impl ListState {
             .names
             .iter()
             .filter(|r| !r.fallback && r.is_strong())
-            .map(|r| (r.key.as_str(), false));
+            .map(|r| {
+                // These are explicit targets, not former fuzzy winners. A text action
+                // can disappear while the next word is incomplete ("translate t").
+                let instruction = r.key.starts_with("subject/")
+                    && (r.key.ends_with("/ask-words")
+                        || r.key.ends_with("/title-case")
+                        || r.key.ends_with("/word-count")
+                        || (self.text.split_whitespace().count() > 1
+                            && (r.key.ends_with("/sort-lines")
+                                || r.key.ends_with("/unique-lines"))));
+                (
+                    r.key.as_str(),
+                    r.exact_alias
+                        || instruction
+                        || r.title.trim().eq_ignore_ascii_case(self.text.trim()),
+                )
+            });
         self.steady.names(strong);
     }
 
@@ -746,6 +916,12 @@ mod tests {
     fn stale_rows_never_own_enter() {
         let mut l = ListState::new(true, true);
         l.on_text("when does");
+        let empty = l.target(0);
+        assert_eq!(empty.label, words::ENTER_JEV_FIRST);
+        assert!(
+            empty.blocked.is_none(),
+            "only a truly empty place can wait for a reading"
+        );
         l.jev.assign(0, "when does", jev(&["a"]), None);
         assert!(l.current_row().is_some());
         l.on_text("when does lebron");
@@ -754,7 +930,12 @@ mod tests {
             l.focused().is_none(),
             "a stale row isn't the user's to keep"
         );
-        assert_eq!(l.target(1_000).label, words::ENTER_JEV_FIRST);
+        let stale = l.target(1_000);
+        assert_eq!(
+            stale.label, empty.label,
+            "a remote plan does not name Return before the pause"
+        );
+        assert_eq!(stale.blocked, Some(crate::enter::EnterBlock::StaleReading));
     }
 
     #[test]

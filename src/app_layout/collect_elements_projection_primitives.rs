@@ -401,8 +401,24 @@ impl ScriptListApp {
         editor: &crate::editor::EditorPrompt,
         semantic_prefix: &str,
         limit: usize,
+        cx: &gpui::App,
     ) -> (Vec<protocol::ElementInfo>, usize) {
-        let mut total_count = 1;
+        if let Some((ix, n, text)) = editor.cue() {
+            let mut position = protocol::ElementInfo::panel("editor-cue-position");
+            position.text = Some(format!("Cue {} of {n}", ix+1));
+            let mut cue = protocol::ElementInfo::panel("editor-current-cue");
+            cue.text = Some(text.into());
+            let mut items=vec![position,cue.redact_text(protocol::ElementContentKind::UserContent)];
+            for (id,name,available) in [("editor-cue-previous","Previous cue",ix>0),("editor-cue-next","Next cue",ix+1<n),("editor-cue-finish","Back to editing",true)] {
+                let mut button=protocol::ElementInfo::button(items.len(),name);
+                button.semantic_id=id.into();
+                button.selectable=Some(available);
+                button.action_disabled=(!available).then(||"cue_boundary".into());
+                items.push(button);
+            }
+            let count=items.len(); items.truncate(limit); return (items,count);
+        }
+        let mut total_count = 3;
         let mut elements = Vec::with_capacity(limit.min(8));
 
         Self::push_limited_element(
@@ -416,6 +432,22 @@ impl ScriptListApp {
                 Some(0),
             ),
         );
+
+        let mut status=protocol::ElementInfo::panel("editor-presentation");
+        status.text=Some(editor.presentation_label());
+        status.value=Some(editor.visual_lines(cx).to_string());
+        status.role=Some("editorPresentation".into());
+        Self::push_limited_element(&mut elements,limit,status);
+        let mut language=protocol::ElementInfo::button(0, &editor.language_button_label());
+        language.semantic_id="editor-language-toggle".into();
+        Self::push_limited_element(&mut elements,limit,language);
+        if let Some((whole, count))=editor.search_status(cx) {
+            let mut status=protocol::ElementInfo::panel("editor-search-panel");
+            status.text=Some(if whole {"Whole words"} else {"Find"}.into());
+            status.value=Some(count.to_string());
+            Self::push_limited_element(&mut elements,limit,status);
+            total_count+=1;
+        }
 
         if let Some(snippet_state) = editor.snippet_state() {
             total_count += snippet_state.current_values.len() + 1;
@@ -453,20 +485,20 @@ impl ScriptListApp {
         let mut elements = Vec::with_capacity(limit.min(total_count));
 
         let mut input = Self::input_element("naming-friendly-name", "Display name",
-            Some(Self::preview_value(&naming_prompt.friendly_name, 180)), true, Some(0));
+            Some(Self::preview_value(&naming_prompt.friendly_name, 180)), !naming_prompt.filename_focused, Some(0));
         if naming_prompt.visible_issue().is_some() { input.status_kind = Some("invalid".into()); }
         Self::push_limited_element(&mut elements, limit, input);
-        Self::push_limited_element(
-            &mut elements,
-            limit,
-            Self::input_element(
-                "naming-filename",
-                "Filename",
-                Some(Self::preview_value(naming_prompt.filename.as_str(), 180)),
-                false,
-                Some(1),
-            ),
+        let mut filename = Self::input_element(
+            "naming-filename",
+            "Filename",
+            Some(Self::preview_value(naming_prompt.filename.as_str(), 180)),
+            naming_prompt.filename_focused,
+            Some(1),
         );
+        filename.status_kind = Some(
+            if naming_prompt.custom_filename_stem.is_some() { "custom" } else { "follows-display-name" }.into(),
+        );
+        Self::push_limited_element(&mut elements, limit, filename);
 
         (elements, total_count)
     }

@@ -74,6 +74,8 @@ pub enum ChatMainInputKey {
     Input,
     /// A dismissal this chat has no route for: the window's own policy decides.
     Unhandled,
+    /// Tab: keyboard focus moves from the composer to the conversation; the draft stays.
+    FocusTranscript,
 }
 
 /// Which body a ChatPrompt paints for the current provider/setup state.

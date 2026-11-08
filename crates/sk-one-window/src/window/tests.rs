@@ -276,7 +276,7 @@ fn going_back_to_the_same_words_keeps_their_list() {
     win.handle(0, Event::Text("tell sarah".into()));
     win.handle(
         1,
-        Event::Names(vec![Row::new("steps", "Do these 2 things")]),
+        Event::names("tell sarah", vec![Row::new("steps", "Do these 2 things")]),
     );
     win.handle(10, Event::Key(Key::Enter));
     win.handle(11, Event::View(ViewOp::Open(steps_view())));
@@ -292,10 +292,13 @@ fn when_jev_is_down_the_ask_ai_fallback_goes_at_once() {
     win.handle(0, Event::Text("book a table".into()));
     win.handle(
         1,
-        Event::Names(vec![
-            Row::new("fallback-google:book a table", "Search Google").fallback(),
-            Row::new("fallback-ai:book a table", "Ask AI").fallback(),
-        ]),
+        Event::names(
+            "book a table",
+            vec![
+                Row::new("fallback-google:book a table", "Search Google").fallback(),
+                Row::new("fallback-ai:book a table", "Ask AI").fallback(),
+            ],
+        ),
     );
     win.handle(
         500,
@@ -308,7 +311,7 @@ fn when_jev_is_down_the_ask_ai_fallback_goes_at_once() {
 }
 
 #[test]
-fn delayed_open_tab_is_selectable_without_stealing_enter() {
+fn delayed_open_tab_waits_behind_the_painted_shortlist_until_the_next_query() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("dash".into()));
     let before = vec![
@@ -316,7 +319,7 @@ fn delayed_open_tab_is_selectable_without_stealing_enter() {
         Row::new("file", "Dashboard file"),
         Row::new("note", "Dashboard note"),
     ];
-    win.handle(1, Event::Names(before.clone()));
+    win.handle(1, Event::names("dash", before.clone()));
     win.handle(10, Event::Select(2));
     let tab = Row::new(
         format!("{}tab-1", crate::contract::OPEN_TAB_KEY_PREFIX),
@@ -324,21 +327,50 @@ fn delayed_open_tab_is_selectable_without_stealing_enter() {
     );
     let mut arrived = before;
     arrived.push(tab.clone());
-    win.handle(200, Event::Names(arrived));
-    assert_eq!(win.list().names.len(), MAX_MATCHES);
+    win.handle(200, Event::names("dash", arrived));
+    assert_eq!(
+        win.list()
+            .names
+            .iter()
+            .take(3)
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>(),
+        ["cmd", "file", "note"]
+    );
     assert_eq!(win.enter_target(200).id, "note");
-    let list = win.list();
-    let at = list
+    assert!(
+        win.list()
+            .names
+            .iter()
+            .any(|r| r.key.starts_with(crate::contract::ALL_RESULTS_KEY))
+    );
+    win.handle(210, Event::Text("dashb".into()));
+    win.handle(
+        211,
+        Event::names(
+            "dashb",
+            vec![
+                Row::new("cmd", "Dashboard"),
+                Row::new("file", "Dashboard file"),
+                Row::new("note", "Dashboard note"),
+                tab.clone(),
+            ],
+        ),
+    );
+    let at = win
+        .list()
         .visible()
         .iter()
-        .position(|i| list.row(i).is_some_and(|r| r.key == tab.key))
-        .expect("tab in the shortlist even with a same-title command");
-    win.handle(210, Event::Select(at));
-    let out = win.handle(700, Event::Key(Key::Enter));
-    assert!(
-        out.effects
-            .iter()
-            .any(|e| matches!(e, Effect::Run { row, .. } if row.key == tab.key))
+        .position(|i| win.list().row(i).is_some_and(|r| r.key == tab.key))
+        .expect("new words rank the current sources");
+    win.handle(212, Event::Select(at));
+    assert_eq!(
+        win.handle(220, Event::Key(Key::Enter))
+            .picked
+            .unwrap()
+            .0
+            .key,
+        tab.key
     );
 }
 
@@ -361,7 +393,7 @@ fn dash_names() -> Vec<Row> {
 fn a_match_keeps_the_fallbacks_after_jevs_rows_under_their_own_header() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("dash".into()));
-    win.handle(1, Event::Names(dash_names()));
+    win.handle(1, Event::names("dash", dash_names()));
     let list = win.list();
     let layout = list.layout();
     let keys: Vec<String> = layout
@@ -395,7 +427,7 @@ fn the_row_that_opens_every_result_never_owns_enter() {
     let mut names = dash_names();
     names[0].score = 100;
     names.remove(1);
-    win.handle(1, Event::Names(names));
+    win.handle(1, Event::names("dash", names));
     assert_eq!(win.enter_target(1).id, "file:/dash");
     assert!(
         win.list()
@@ -416,7 +448,7 @@ fn with_nothing_matched_the_fallbacks_stand_where_the_names_would() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("dash".into()));
     let names: Vec<Row> = dash_names().into_iter().filter(|r| r.fallback).collect();
-    win.handle(1, Event::Names(names));
+    win.handle(1, Event::names("dash", names));
     assert_eq!(win.list().names.len(), 4);
     assert!(win.list().names.iter().all(|r| r.head.is_none()));
 }
@@ -425,10 +457,10 @@ fn typed(win: &mut OneWindow, text: &str) {
     win.handle(0, Event::Text(text.into()));
     win.handle(
         0,
-        Event::Names(vec![
-            Row::new("name:a", "Alpha"),
-            Row::new("name:b", "Beta"),
-        ]),
+        Event::names(
+            text,
+            vec![Row::new("name:a", "Alpha"), Row::new("name:b", "Beta")],
+        ),
     );
 }
 
@@ -486,7 +518,10 @@ fn a_known_offline_action_names_return_from_the_first_frame() {
 fn jev_going_down_under_an_unchanged_enter_keeps_enter_live() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("open notes".into()));
-    win.handle(1, Event::Names(vec![Row::new("open-notes", "Open Notes")]));
+    win.handle(
+        1,
+        Event::names("open notes", vec![Row::new("open-notes", "Open Notes")]),
+    );
     assert_eq!(win.enter_target(1).id, "open-notes");
     win.handle(
         150,
@@ -510,10 +545,13 @@ fn jev_going_down_under_its_own_row_guards_enter() {
     win.handle(0, Event::Text("book a table".into()));
     win.handle(
         1,
-        Event::Names(vec![
-            Row::new("fallback-google:book a table", "Search Google").fallback(),
-            Row::new("fallback-ai:book a table", "Ask AI").fallback(),
-        ]),
+        Event::names(
+            "book a table",
+            vec![
+                Row::new("fallback-google:book a table", "Search Google").fallback(),
+                Row::new("fallback-ai:book a table", "Ask AI").fallback(),
+            ],
+        ),
     );
     win.handle(
         150,
@@ -530,7 +568,10 @@ fn jev_going_down_under_its_own_row_guards_enter() {
 fn words_typed_in_a_view_never_read_into_the_list() {
     let mut win = OneWindow::default();
     win.handle(0, Event::Text("open notes".into()));
-    win.handle(1, Event::Names(vec![Row::new("open-notes", "Open Notes")]));
+    win.handle(
+        1,
+        Event::names("open notes", vec![Row::new("open-notes", "Open Notes")]),
+    );
     win.handle(
         10,
         Event::View(ViewOp::Open(ViewSpec {
@@ -548,11 +589,11 @@ fn words_typed_in_a_view_never_read_into_the_list() {
             text: "call the venue".into(),
         },
     );
-    win.handle(21, Event::Names(Vec::new()));
+    win.handle(21, Event::names("call the venue", Vec::new()));
     win.handle(900, Event::View(ViewOp::Back));
     win.handle(
         901,
-        Event::Names(vec![Row::new("open-notes", "Open Notes")]),
+        Event::names("open notes", vec![Row::new("open-notes", "Open Notes")]),
     );
     assert_eq!(win.text(), "open notes");
     assert_eq!(win.list().header(), words::MATCHES);
@@ -595,7 +636,13 @@ fn asking_jev_again_asks_at_once() {
             text: "book a table".into(),
         },
     );
-    let out = win.handle(200, Event::Key(Key::CmdDigit(2)));
+    let guarded = win.handle(200, Event::Key(Key::CmdDigit(2)));
+    assert!(guarded.effects.contains(&Effect::EnterIgnored));
+    assert!(
+        win.list().jev.settled_for("book a table"),
+        "an ignored shortcut didn't request or queue a retry"
+    );
+    let out = win.handle(501, Event::Key(Key::CmdDigit(2)));
     assert!(
         out.effects.contains(&Effect::AskJev {
             text: "book a table".into()
@@ -760,7 +807,7 @@ fn typing_after_the_chip_offers_what_you_said_before_then_its_actions() {
     learned.score = 90;
     win.handle(
         30,
-        Event::Names(vec![Row::new("script:news", "News"), learned]),
+        Event::names("new", vec![Row::new("script:news", "News"), learned]),
     );
     let names: Vec<&str> = win.list().names.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(names, ["New Tab in Ghostty", "New Tab", "New Window"]);
@@ -1006,5 +1053,116 @@ fn news_waits_while_something_is_staged_and_gets_the_line_once_let_go() {
         fresh.slot_line(20).kind,
         SlotKind::Focused,
         "with nothing run before staging, the line keeps naming what's behind"
+    );
+}
+
+/// Typing an app's name with Jev off: Jev's stand-in rows land in the same turn as the key, and
+/// the search's names a moment later. The app the words name is a launcher's first answer, so it
+/// takes the highlight and ↵ — the stand-in that filled the list for those few milliseconds was
+/// never the user's choice.
+#[test]
+fn an_app_named_exactly_leads_and_owns_enter_when_its_name_arrives_after_jev_went_down() {
+    let text = "superwhisper";
+    let mut win = OneWindow::default();
+    win.handle(0, Event::Text(text.into()));
+    win.handle(0, Event::JevDown { text: text.into() });
+    assert_eq!(win.list().current_row().unwrap().key, "down:model");
+    win.handle(
+        30,
+        Event::names(
+            text,
+            vec![
+                Row::new("app:superwhisper", "superwhisper").with_score(100),
+                Row::new(
+                    format!("{}{text}", crate::contract::ALL_RESULTS_KEY),
+                    "See all 8 results",
+                ),
+                Row::new(format!("fallback-google:{text}"), "Search Google").fallback(),
+            ],
+        ),
+    );
+    assert_eq!(win.list().current(), Some(Item::Name(0)));
+    assert_eq!(win.enter_target(30).id, "app:superwhisper");
+    assert_eq!(
+        win.handle(31, Event::Key(Key::Enter)).picked.unwrap().0.key,
+        "app:superwhisper"
+    );
+}
+
+#[test]
+fn normal_exact_app_after_prefix_rival_and_empty_catalogue_publication() {
+    let mut w = OneWindow::default();
+    let app = || Row::new("app:whisper", "superwhisper").with_enter_label("Open superwhisper");
+    let rival = || Row::new("app:human", "Superhuman");
+    for (at, text, names) in [
+        (0, "su", vec![app()]),
+        (20, "super", vec![rival()]),
+        (40, "superw", vec![app()]),
+    ] {
+        w.handle(at, Event::Text(text.into()));
+        w.handle(at, Event::JevDown { text: text.into() });
+        w.handle(at, Event::names(text, names));
+    }
+    let text = "SuperWhisper".to_lowercase();
+    w.handle(70, Event::Text(text.clone()));
+    w.handle(70, Event::JevDown { text });
+    w.handle(71, Event::names(w.text(), vec![])); // a provider published before the app index
+    w.handle(86, Event::names(w.text(), vec![app()]));
+    assert_eq!(w.enter_target(87).id, "app:whisper");
+    assert_eq!(
+        w.handle(90, Event::Key(Key::Enter)).picked.unwrap().0.key,
+        "app:whisper"
+    );
+}
+
+#[test]
+fn a_saved_alias_owns_return_but_never_executes_when_its_text_is_typed() {
+    let mut w = OneWindow::default();
+    let key = "builtin/clipboard-history";
+    let alias = Row {
+        exact_alias: true,
+        ..Row::new(key, "Clipboard History").with_score(0)
+    };
+    for (at, text) in [(0, "clippings"), (100, "clippings ")] {
+        assert!(w.handle(at, Event::Text(text.into())).picked.is_none());
+        w.handle(at, Event::JevDown { text: text.into() });
+        assert!(
+            w.handle(
+                at + 1,
+                Event::names(
+                    text,
+                    vec![alias.clone(), Row::new("unrelated", "Other").with_score(0)]
+                )
+            )
+            .picked
+            .is_none()
+        );
+        assert_eq!(w.enter_target(at + 3).id, key);
+    }
+    assert_eq!(
+        w.handle(600, Event::Key(Key::Enter)).picked.unwrap().0.key,
+        key
+    );
+}
+
+#[test]
+fn normal_same_title_app_and_script_keep_separate_dispatch_targets() {
+    let mut w = OneWindow::default();
+    w.handle(0, Event::Text("slack".into()));
+    w.handle(
+        0,
+        Event::names(
+            "slack",
+            vec![
+                Row::new("app:slack", "Slack"),
+                Row::new("script:slack", "Slack"),
+            ],
+        ),
+    );
+    assert_eq!(w.enter_target(1).id, "app:slack");
+    w.handle(2, Event::Key(Key::Down));
+    assert_eq!(
+        w.handle(3, Event::Key(Key::Enter)).picked.unwrap().0.key,
+        "script:slack"
     );
 }

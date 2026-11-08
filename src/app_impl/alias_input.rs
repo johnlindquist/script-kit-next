@@ -1,7 +1,7 @@
 use super::*;
 
 const ALIAS_PLACEHOLDER: &str = "e.g. ch, clip, todo";
-const ALIAS_HINT: &str = "Type the alias and a space in the launcher.";
+const ALIAS_HINT: &str = "Type the alias in the launcher, then press Return.";
 const ALIAS_VIEW: &str = "alias";
 
 fn alias_problem(text: &str) -> Option<SharedString> {
@@ -81,16 +81,13 @@ impl ScriptListApp {
             return Vec::new();
         };
         let text = self.one_window.text().trim();
-        let (title, sub) = match alias_problem(text) {
-            Some(problem) => (problem.to_string(), ALIAS_PLACEHOLDER.to_string()),
-            None if text.is_empty() && state.has_alias => {
-                ("Remove the alias".to_string(), ALIAS_HINT.to_string())
-            }
-            None if text.is_empty() => (ALIAS_PLACEHOLDER.to_string(), ALIAS_HINT.to_string()),
-            None => (
-                format!("{text} → {}", state.command_name),
-                ALIAS_HINT.to_string(),
-            ),
+        let (title, sub) = if text.is_empty() {
+            let label = if state.has_alias { "Remove the alias" } else { ALIAS_PLACEHOLDER };
+            (label.to_string(), ALIAS_HINT.to_string())
+        } else if let Some(problem) = alias_problem(text) {
+            (problem.to_string(), ALIAS_PLACEHOLDER.to_string())
+        } else {
+            (format!("{text} → {}", state.command_name), ALIAS_HINT.to_string())
         };
         vec![sk_one_window::Row::new(ALIAS_VIEW, title)
             .with_sub(sub)

@@ -1,0 +1,7 @@
+[
+  {"name":"files","waitMs":300},
+  {"name":"file-actions","key":"tab","waitMs":200},
+  {"name":"files-again","key":"shift-tab"},
+  {"name":"stage-file","key":"space","waitMs":200},
+  {"name":"release-file","key":"escape"}
+]

@@ -184,6 +184,33 @@ export function assertOwnedEvaluationCommand(permit: OwnedEvaluationPermit, comm
           [cursor.traceGeneration, cursor.afterFrameGeneration].some(value => !Number.isSafeInteger(value) || Number(value) < 0))
         throw new NoninteractiveSafetyError(type, "invalid frame acknowledgement cursor");
     }
+    if (body.operation === "fixtureControl" && object(body.control)?.operation === "typeChatAtCadence") {
+      const c = object(body.control)!;
+      if (c.family !== "oneWindow" || !entry.facts.fixtureIds.includes("main.launcher-cold") ||
+          Object.keys(body).some(k => !["operation", "target", "expected", "control"].includes(k)) ||
+          Object.keys(c).sort().join(",") !== "family,intervalMs,operation" ||
+          (c.intervalMs !== 30 && c.intervalMs !== 60 && c.intervalMs !== 120))
+        throw new NoninteractiveSafetyError(type, "invalid owned paced-chat fixture control");
+      assertOwnedExpectedTarget(object(body.target), body.expected, type);
+    }
+    if (body.operation === "fixtureControl" && object(body.control)?.operation === "checkSnippet") {
+      const c = object(body.control)!;
+      if(c.family !== "oneWindow" || !entry.facts.fixtureIds.some(id=>id==="main.launcher-ready" || id==="main.clipboard-history") ||
+          Object.keys(body).some(k=>!["operation","target","expected","control"].includes(k)) || Object.keys(c).some(k=>!["family","operation","fragments"].includes(k)) ||
+          !Array.isArray(c.fragments) || !c.fragments.length || c.fragments.length>8 || c.fragments.some(s=>typeof s!=="string" || !(s==="<backspace>" || s==="<move>" || /^[\p{L}\p{N} ;:.,!?_'-]{1,64}$/u.test(s))))
+        throw new NoninteractiveSafetyError(type,"invalid private snippet rehearsal");
+      assertOwnedExpectedTarget(object(body.target),body.expected,type);
+    }
+    if (body.operation === "fixtureControl" && object(body.control)?.operation === "detachedTray") {
+      const c = object(body.control)!;
+      const choice = c.title !== undefined || c.expectedMenu !== undefined;
+      if (!entry.facts.fixtureIds.includes("main.launcher-ready") || c.family !== "oneWindow" ||
+          Object.keys(body).some(k => !["operation", "target", "expected", "control"].includes(k)) ||
+          Object.keys(c).some(k => !["family", "operation", "title", "expectedMenu"].includes(k)) ||
+          (choice && (!(["Open Script Kit", "Open Today", "Open AI", "About Script Kit", "Reload Scripts", "Current App Commands…"] as unknown[]).includes(c.title) || typeof c.expectedMenu !== "string" || !/^[a-f0-9]{64}$/.test(c.expectedMenu))))
+        throw new NoninteractiveSafetyError(type, "detached tray request outside sealed fixture");
+      assertOwnedExpectedTarget(object(body.target), body.expected, type);
+    }
     if (body.operation === "fixtureControl" && object(body.control)?.family === "search") {
       if (!entry.facts.fixtureIds.includes("main-search-contract") ||
           Object.keys(body).some(key => !["operation", "target", "expected", "control"].includes(key)))

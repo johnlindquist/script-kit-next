@@ -206,31 +206,12 @@ impl ScriptListApp {
 
         match action {
             crate::footer_popup::FooterAction::UndoLast => {
-                if self.has_launcher_tabs() { if let Some(id)=self.one_window.ledger().last().filter(|e|e.can_undo()).map(|e|e.id) {self.one_window_handle(sk_one_window::Event::UndoEntry(id),cx);} }
+                if self.has_launcher_tabs() || self.has_view_band() { if let Some(id)=self.one_window.ledger().last().filter(|e|e.can_undo()).map(|e|e.id) {self.one_window_handle(sk_one_window::Event::UndoEntry(id),cx);} }
             }
             crate::footer_popup::FooterAction::Today => self.show_day_page_view(window, cx),
             crate::footer_popup::FooterAction::Run => {
-                if let AppView::SettingsView {
-                    filter,
-                    selected_index,
-                } = &self.current_view
-                {
-                    let items = self.get_settings_items();
-                    if let Some(descriptor) = selected_settings_action_descriptor(
-                        &items,
-                        filter,
-                        *selected_index,
-                        self.settings_action_availability(),
-                    ) {
-                        self.submit_settings_action(
-                            descriptor.action_id,
-                            SettingsActivationSource::NativeFooter,
-                            window,
-                            cx,
-                        );
-                    }
-                    return;
-                }
+                if self.handle_notebook_topic_key("enter",window,cx){return;}
+                if self.submit_focused_settings_row(SettingsActivationSource::NativeFooter, window, cx) { return; }
                 if matches!(self.current_view, AppView::ScriptList) {
                     if self.should_consume_menu_syntax_trigger_picker_press_enter(source)
                         || self.should_consume_script_list_enter_after_submit(source)
@@ -257,7 +238,10 @@ impl ScriptListApp {
                             );
                         }
                     });
-                } else if let AppView::MicroPrompt { id, .. } = &self.current_view {
+                } else if let AppView::ArgPrompt { id, .. }
+                | AppView::MiniPrompt { id, .. }
+                | AppView::MicroPrompt { id, .. } = &self.current_view
+                {
                     let prompt_id = id.clone();
                     self.submit_arg_prompt_from_current_state(&prompt_id, cx);
                 } else if matches!(self.current_view, AppView::SdkReferenceView { .. }) {
@@ -371,7 +355,7 @@ impl ScriptListApp {
                 }
             }
             crate::footer_popup::FooterAction::Stop => {
-                if self.has_launcher_tabs() { if let Some(id)=self.one_window.holds().newest().map(|h|h.id) {self.one_window_handle(sk_one_window::Event::StopHold(id),cx);} return; }
+                if self.has_launcher_tabs() || self.has_view_band() { if let Some(id)=self.one_window.holds().newest().map(|h|h.id) {self.one_window_handle(sk_one_window::Event::StopHold(id),cx);} return; }
                 if let Some(model) = self
                     .one_window_host
                     .work
@@ -646,7 +630,8 @@ impl ScriptListApp {
             main_window_run_footer_button(
                 run_label,
                 footer_disabled,
-                self.personal_submit_block_reason()
+                self.one_window_enter_block_reason()
+                    .or_else(|| self.personal_submit_block_reason())
                     .or_else(|| self.shortcut_submit_block_reason())
                     .or_else(|| {
                     self.one_window.views().top().filter(|v| v.name == sk_one_window::chat::VIEW)
@@ -908,6 +893,8 @@ impl ScriptListApp {
         }
 
         if let AppView::NotesBrowseView { search } = &self.current_view {
+            if let Some(topic)=&search.topic {use crate::footer_popup::{FooterAction,FooterButtonConfig};return vec![FooterButtonConfig::new(FooterAction::Run,"↵","Save topic").enabled(enabled&&!topic.words.trim().is_empty()),FooterButtonConfig::new(FooterAction::Close,"Esc","Cancel").enabled(enabled)];}
+            if search.sheet.is_some(){use crate::footer_popup::{FooterAction,FooterButtonConfig};return vec![FooterButtonConfig::new(FooterAction::Actions,"⌘K","Actions").enabled(enabled),FooterButtonConfig::new(FooterAction::Close,"Esc","Back").enabled(enabled)];}
             let has_selection = Self::notes_browse_selected_visible_row(search).is_some();
             return notes_browse_footer_buttons(enabled, search.destination, has_selection);
         }
@@ -955,7 +942,14 @@ impl ScriptListApp {
                 FooterButtonConfig::new(FooterAction::Run, "↵", "Select one")
                     .disabled_reason("no_selection")
             };
-            return vec![run];
+            let mut buttons = vec![run];
+            if cx.is_some_and(|cx| entity.read(cx).multiple) || self.has_nonempty_sdk_actions() {
+                buttons.push(
+                    FooterButtonConfig::new(FooterAction::Actions, "⌘K", "Actions")
+                        .enabled(!self.main_window_footer_buttons_blocked()),
+                );
+            }
+            return buttons;
         }
 
         // Flow session (Threadline): the footer mirrors the chat grammar —
@@ -1357,6 +1351,29 @@ impl ScriptListApp {
             return buttons;
         }
 
+        if let AppView::EditorPrompt { entity, .. } | AppView::ScratchPadView { entity, .. } =
+            &self.current_view
+        {
+            if cx.is_some_and(|cx| entity.read(cx).cue().is_some()) {
+                // The cue view owns Next, Previous and Back. Never advertise Submit here.
+                return vec![crate::footer_popup::FooterButtonConfig::new(
+                    crate::footer_popup::FooterAction::Actions,
+                    "⌘K",
+                    "Actions",
+                )
+                .enabled(!self.main_window_footer_buttons_blocked())];
+            }
+        }
+        if let AppView::DivPrompt { entity, .. } = &self.current_view {
+            if cx.is_some_and(|cx| entity.read(cx).reviewing()) {
+                return vec![crate::footer_popup::FooterButtonConfig::new(
+                    crate::footer_popup::FooterAction::Actions,
+                    "⌘K",
+                    "Actions",
+                )
+                .enabled(!self.main_window_footer_buttons_blocked())];
+            }
+        }
         // EditorPrompt: Enter inserts a newline (submit is ⌘↵/⌘S), so the
         // standard "↵ Run" native footer would lie on this surface.
         if matches!(self.current_view, AppView::EditorPrompt { .. }) {
@@ -1473,10 +1490,10 @@ impl ScriptListApp {
                 self.main_list_loading_elapsed_secs(),
             ));
         }
-        if self.has_launcher_tabs() {
+        if self.has_launcher_tabs() || self.has_view_band() {
             use crate::footer_popup::{FooterAction,FooterLeftInfo};
             let now=self.one_window_clock(); let line=self.one_window.slot_line(now);
-            if line.kind==sk_one_window::SlotKind::Holding || (line.kind==sk_one_window::SlotKind::Recent && self.one_window.ledger().last().is_some_and(|e|e.age(now)<120_000)) {
+            if line.kind==sk_one_window::SlotKind::Holding || (line.kind==sk_one_window::SlotKind::Recent && (line.hints.iter().any(|(k,_)|k=="⌘Z") || self.one_window.ledger().last().is_some_and(|e|e.age(now)<120_000))) {
                 let holding=line.kind==sk_one_window::SlotKind::Holding;
                 // Favorites keeps its filter outside the reducer's text. Match
                 // the keyboard owner before advertising the kept-change Undo.
@@ -1485,6 +1502,8 @@ impl ScriptListApp {
                 let undo=line.hints.iter().any(|(k,_)|k=="⌘Z") && !favorites_text_owns_undo;
                 let label=if holding {format!("Stop · {} · {}",line.state_words().unwrap_or("Waiting"),line.title)} else if undo {format!("Undo · {}",line.title)} else {line.title};
                 config.left_info=Some(FooterLeftInfo {model_name:label,icon_token:Some(line.icon),keycap:undo.then(||"⌘Z".into()),action:if holding {Some(FooterAction::Stop)}else{undo.then_some(FooterAction::UndoLast)},..Default::default()});
+            } else if self.is_pinned {
+                config.left_info=Some(FooterLeftInfo {model_name:"Stays open".into(),icon_token:Some("pin".into()),..Default::default()});
             }
         }
         Some(config)
@@ -1685,24 +1704,35 @@ impl ScriptListApp {
         menu_def: crate::designs::MainMenuThemeDef,
         show_pin: bool,
     ) -> gpui::AnyElement {
-        let mut header = self.prompt_header_context();
-        header.pinned = show_pin;
-        let line = header.render(&self.theme, menu_def);
-        if let Some(s)=self.one_window_host.cursor_voice.active.as_ref().filter(|s|!s.stopped){
-            let owner=s.app.clone();let generation=s.generation;
-            return gpui::div().id("dictation-toggle-kit").debug_selector(|| "dictation-toggle-kit".to_owned()).role(gpui::Role::Button).aria_label("Switch dictation destination").child(line).on_click(move |_,_,cx|{let _=owner.update(cx,|app,cx|{if app.one_window_host.cursor_voice.active.as_ref().is_some_and(|s|s.generation==generation){app.toggle_cursor_kit(cx);}});}).into_any_element();
-        }
-        line
+        self.tab_status_renderer(show_pin)(&self.theme, menu_def)
     }
 
-    pub(crate) fn render_main_view_slot_line_header(
-        &self,
-        menu_def: crate::designs::MainMenuThemeDef,
-    ) -> gpui::AnyElement {
-        crate::components::main_view_chrome::render_main_view_context_header(
-            menu_def,
-            self.render_main_view_slot_line(menu_def),
-        )
+    pub(crate) fn tab_status_renderer(&self, show_pin:bool) -> crate::components::subject_tab_bar::RenderStatus {
+        let mut header=self.prompt_header_context();
+        header.pinned=show_pin;
+        let recording=self.one_window_host.cursor_voice.active.as_ref().filter(|s|!s.stopped).map(|s|(s.app.clone(),s.generation));
+        std::rc::Rc::new(move |theme,def| {
+            let line=header.render(theme,def);
+            let Some((owner,generation))=recording.clone() else {return line};
+            gpui::div().id("dictation-toggle-kit").debug_selector(|| "dictation-toggle-kit".into()).role(gpui::Role::Button)
+                .aria_label("Switch dictation destination").child(line).on_click(move |_,_,cx| {
+                    let _=owner.update(cx,|app,cx| {if app.one_window_host.cursor_voice.active.as_ref().is_some_and(|s|s.generation==generation){app.toggle_cursor_kit(cx);}});
+                }).into_any_element()
+        })
+    }
+
+    /// Recording's actionable status is already in the band; do not duplicate
+    /// it in the reserved top zone of a body-owned editor.
+    pub(crate) fn body_context_top(&self, def:crate::designs::MainMenuThemeDef)->gpui::AnyElement {
+        if self.cursor_dictation_pending() {gpui::div().into_any_element()} else {self.render_main_view_slot_line(def)}
+    }
+
+    /// Body-owned editors keep their existing editable control. Their context
+    /// occupies the top zone; the strip uses the same baseline as filterable lists.
+    pub(crate) fn render_body_owned_header(&self, menu_def: crate::designs::MainMenuThemeDef, cx: &Context<Self>) -> gpui::AnyElement {
+        use crate::components::main_view_chrome::{render_main_view_header_with_context_outset, MainViewHeaderChrome};
+        render_main_view_header_with_context_outset(MainViewHeaderChrome::tabbed(menu_def,
+            self.render_view_band(cx), self.body_context_top(menu_def)), menu_def.header_info_bar.context_edge_outset_x)
     }
 
     pub(crate) fn toggle_logs(&mut self, cx: &mut Context<Self>) {

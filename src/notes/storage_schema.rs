@@ -34,6 +34,13 @@ fn ensure_notes_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_note_cart_items_note_id_sort
             ON note_cart_items(note_id, sort_order, updated_at DESC);
 
+        CREATE TABLE IF NOT EXISTS note_editions (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            title TEXT NOT NULL, content TEXT NOT NULL, saved_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_note_editions_note ON note_editions(note_id,sequence DESC);
+
         CREATE TABLE IF NOT EXISTS note_tags (
             note_id TEXT NOT NULL,
             tag TEXT NOT NULL,

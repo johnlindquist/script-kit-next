@@ -297,8 +297,7 @@ fn append_alias_preference_actions(
                     "add_alias",
                     "Add Alias",
                     Some(
-                        "Set an alias trigger for this item (type alias + space to run)"
-                            .to_string(),
+                        "Set an alias for this item (type it and press Return to run)".to_string(),
                     ),
                     ActionCategory::ScriptContext,
                 )
