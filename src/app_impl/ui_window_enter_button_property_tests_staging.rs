@@ -222,6 +222,92 @@ fn cmd_k_on_an_arg_prompt_stages_the_choice_and_its_sdk_actions_run_in_place() {
 }
 
 #[test]
+fn staged_footer_runs_the_named_sdk_action_instead_of_submitting_the_choice() {
+    in_launcher("staged_sdk_footer_owner", 41, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        app.update(cx, |app, _| {
+            app.response_sender = Some(sender);
+            open_arg_prompt(app);
+        });
+        in_window(cx, window, &app, |app, window, cx| {
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "pin");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Pin It"));
+        in_window(cx, window, &app, |app, window, cx| {
+            app.dispatch_main_window_footer_action(FooterAction::Run, window, cx, "staged_test");
+        });
+        wait(cx, 20);
+        let sent = receiver.try_iter().collect::<Vec<_>>();
+        assert!(matches!(sent.as_slice(), [Message::ActionTriggered { action, .. }] if action == "Pin It"),
+            "the capsule runs its named SDK callback once, never submits Banana: {sent:?}");
+        assert!(staged(&app, cx).is_none());
+        assert!(app.update(cx, |app, _| matches!(app.current_view, AppView::ArgPrompt { .. })));
+    });
+}
+
+#[test]
+fn empty_staged_sdk_footer_cannot_submit_the_underlying_choice() {
+    in_launcher("empty_staged_sdk_footer", 43, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        in_window(cx, window, &app, |app, window, cx| {
+            app.response_sender = Some(sender);
+            open_arg_prompt(app);
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "unmatched");
+        in_window(cx, window, &app, |app, window, cx| {
+            let footer = app.main_window_footer_config_with_cx(Some(cx)).unwrap();
+            let run = footer.buttons.iter().find(|b| b.action == FooterAction::Run).unwrap();
+            assert_eq!(run.label.as_ref(), "No matching action");
+            assert!(!run.enabled);
+            app.dispatch_main_window_footer_action(FooterAction::Run, window, cx, "empty_stage_test");
+        });
+        wait(cx, 20);
+        assert!(receiver.try_iter().next().is_none(), "a disabled staged footer sends no SDK response");
+        assert!(staged(&app, cx).is_some(), "the empty action search still owns the view");
+    });
+}
+
+#[test]
+fn staged_kit_actions_replace_the_underlying_update_and_remove_footer() {
+    in_launcher("staged_kit_footer_owner", 47, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        in_window(cx, window, &app, |app, window, cx| {
+            app.current_view = AppView::InstalledKitsView {
+                filter: String::new(),
+                selected_index: 0,
+                kits: vec![script_kit_gpui::kit_store::InstalledKit {
+                    name: "fixture-kit".into(),
+                    path: "/fixture/kit".into(),
+                    repo_url: "https://example.invalid/fixture/kit".into(),
+                    git_hash: "0000000000000000000000000000000000000000".into(),
+                    installed_at: "2026-08-28T12:00:00Z".into(),
+                }],
+            };
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "unmatched");
+        app.update(cx, |app, cx| {
+            let footer = app.main_window_footer_config_with_cx(Some(cx)).unwrap();
+            let run = footer.buttons.iter().find(|b| b.action == FooterAction::Run).unwrap();
+            assert_eq!(run.label.as_ref(), "No matching action");
+            assert!(!run.enabled);
+            assert!(!footer.buttons.iter().any(|b| b.action == FooterAction::Apply),
+                "the underlying Remove action is not presented by the staged view");
+        });
+        assert!(press(cx, window, &app, "escape"));
+        app.update(cx, |app, cx| {
+            let footer = app.main_window_footer_config_with_cx(Some(cx)).unwrap();
+            assert!(footer.buttons.iter().any(|b| b.action == FooterAction::Run && b.label.as_ref() == "Update"));
+            assert!(footer.buttons.iter().any(|b| b.action == FooterAction::Apply && b.label.as_ref() == "Remove"));
+        });
+    });
+}
+
+#[test]
 fn esc_gives_the_arg_prompt_back_with_its_selection() {
     let (unstaged, carried, view, selection, show_actions) =
         in_launcher("arg_esc_restores", 0, |cx| {

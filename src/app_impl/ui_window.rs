@@ -90,6 +90,7 @@ impl ScriptListApp {
     ) {
         if matches!(action, crate::footer_popup::FooterAction::Run)
             && matches!(self.current_view, AppView::ScriptList)
+            && self.one_window_view_staged().is_none()
         {
             self.set_main_menu_dispatch_observation(None);
             self.flush_pending_main_menu_query(cx);
@@ -152,6 +153,21 @@ impl ScriptListApp {
             main_window_mode = ?self.main_window_mode,
             "Dispatching main-window footer action"
         );
+
+        // The capsule names the staged action. Resolve it through the same
+        // owner as Enter before closing the stage or touching its source view.
+        if matches!(action, crate::footer_popup::FooterAction::Run)
+            && self.one_window_view_staged().is_some()
+        {
+            self.one_window_staged_key(
+                "enter",
+                None,
+                &gpui::Modifiers::default(),
+                window,
+                cx,
+            );
+            return;
+        }
 
         // Standard macOS menu dismissal: clicking a real footer button while
         // the actions popup is open closes the popup AND performs the clicked
@@ -793,10 +809,11 @@ impl ScriptListApp {
         &self,
         cx: Option<&gpui::App>,
     ) -> Vec<crate::footer_popup::FooterButtonConfig> {
-        if self.one_window_view_staged().is_none() {
-            if let Some(buttons) = self.file_search_rename_footer_buttons() {
-                return buttons;
-            }
+        if self.one_window_view_staged().is_some() {
+            return self.standard_main_window_footer_buttons();
+        }
+        if let Some(buttons) = self.file_search_rename_footer_buttons() {
+            return buttons;
         }
         if matches!(self.current_view, AppView::PermissionsWizardView { .. }) {
             use crate::footer_popup::{FooterAction, FooterButtonConfig};
@@ -1418,15 +1435,7 @@ impl ScriptListApp {
         use crate::footer_popup::MainWindowFooterConfig;
 
         let surface = self.main_window_footer_surface()?;
-        let mut buttons = self.main_window_footer_buttons_for_current_view(cx);
-        if let Some(label) = self.one_window_staged_enter_label() {
-            for button in buttons
-                .iter_mut()
-                .filter(|button| button.action == crate::footer_popup::FooterAction::Run)
-            {
-                button.label = label.to_string().into();
-            }
-        }
+        let buttons = self.main_window_footer_buttons_for_current_view(cx);
 
         // debug!: resolved on every render frame and every state collection;
         // info-level logging here is per-frame I/O during arrow-key scroll.
