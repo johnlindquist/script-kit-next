@@ -294,6 +294,48 @@ fn wait(cx: &mut gpui::TestAppContext, ms: u64) {
     cx.run_until_parked();
 }
 
+/// Mount the real view when a check needs painted controls and GPUI key routing.
+/// Most reducer tests use the lightweight empty host; it cannot prove input focus.
+fn mount_launcher(
+    cx: &mut gpui::TestAppContext,
+    window: gpui::AnyWindowHandle,
+    app: &gpui::Entity<ScriptListApp>,
+) {
+    struct MountedLauncher {
+        app: gpui::Entity<ScriptListApp>,
+        _transport: gpui::Entity<crate::MainMenuSelectionTestHost>,
+    }
+    impl gpui::Render for MountedLauncher {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.app.clone()
+        }
+    }
+    cx.update(|cx| {
+        window
+            .update(cx, |_, window, cx| {
+                let transport = window
+                    .root::<crate::MainMenuSelectionTestHost>()
+                    .flatten()
+                    .expect("the fixture's SDK transport stays alive");
+                // Use the settled size, so this test never asks the native resize path.
+                window.resize(gpui::size(
+                    gpui::px(750.0),
+                    gpui::px(app.read(cx).one_window_fixed_height()),
+                ));
+                window.replace_root(cx, |_, _| MountedLauncher {
+                    app: app.clone(),
+                    _transport: transport,
+                });
+            })
+            .expect("mount the real launcher in its existing test window");
+    });
+    wait(cx, 20);
+}
+
 /// Whether Jev reads the typed text, and how it answers.
 #[derive(Clone, Copy, Debug)]
 enum Jev {

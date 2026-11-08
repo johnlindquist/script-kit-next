@@ -89,6 +89,36 @@ fn append_to_day(entry: crate::brain::substrate::DayEntry) -> Result<(), &'stati
 }
 
 impl ScriptListApp {
+    /// Keep the exact source view while the launcher hosts an answer, form or chat.
+    /// The reducer's back action restores this view, its words and its focus.
+    pub(super) fn one_window_leave_for_hosted_view(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.current_view, crate::AppView::ScriptList) {
+            let from = self.current_view.clone();
+            let focus = Self::tab_ai_return_focus_target_for_view(&from);
+            let input = self.gpui_input_state.read(cx);
+            let words = match &from {
+                crate::AppView::BrowseKitsView { query, .. } => Some(query.clone()),
+                crate::AppView::InstalledKitsView { filter, .. } => Some(filter.clone()),
+                _ => self
+                    .current_view_uses_shared_filter_input()
+                    .then(|| input.value().to_string()),
+            };
+            self.one_window_host.work.return_to = Some(super::work::ViewReturn {
+                view: from,
+                focus,
+                words,
+                placeholder: self.pending_placeholder.clone().unwrap_or_else(|| {
+                    input.presentation().placeholder().to_string()
+                }),
+            });
+            self.pending_placeholder = Some(crate::ROOT_LAUNCHER_PLACEHOLDER.into());
+            self.restore_current_view_with_focus(
+                crate::AppView::ScriptList,
+                crate::FocusTarget::MainFilter,
+            );
+        }
+    }
+
     /// Opens a view in place of the list. With `text`, the input shows those words while it's open;
     /// Esc brings back what was typed.
     pub(crate) fn one_window_open_hosted(
@@ -97,6 +127,7 @@ impl ScriptListApp {
         text: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.one_window_leave_for_hosted_view(cx);
         // The host holds one view, so a view opened from another takes its place: Esc then
         // goes back to where the first one was opened from, not to a view nothing can draw.
         let replaces = self.one_window_hosted_view().is_some();
@@ -507,6 +538,24 @@ impl ScriptListApp {
             crate::DayPageBack::Leave,
             cx,
         );
+    }
+
+    pub(crate) fn one_window_open_local_answer(
+        &mut self,
+        title: &str,
+        value: String,
+        detail: &str,
+        source: Source,
+        cx: &mut Context<Self>,
+    ) {
+        let mut answer = Answer::asking(title.to_string());
+        // A transform with no matches must not offer to copy a blank result.
+        answer.arrived(if value.is_empty() {
+            Vec::new()
+        } else {
+            vec![Fact::new(value, detail.to_string(), source)]
+        });
+        self.one_window_open_hosted(HostedView::Answer(answer), None, cx);
     }
 
     /// The calculator's answer, in place: the number it came to.

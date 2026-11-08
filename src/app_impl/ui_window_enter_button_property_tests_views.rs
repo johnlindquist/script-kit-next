@@ -7,7 +7,7 @@ use sk_one_window::contract::ENTER_GUARD_MS;
 use sk_one_window::form::{SlotName, Source};
 use sk_one_window::{Key, SubjectKind};
 
-use super::{in_launcher, key, launcher, type_into_launcher, wait, Jev};
+use super::{in_launcher, key, launcher, mount_launcher, type_into_launcher, wait, Jev};
 use crate::one_window::views::HostedView;
 use crate::ScriptListApp;
 
@@ -275,4 +275,98 @@ fn an_answer_that_arrives_later_does_not_take_an_enter_meant_for_before() {
         "after the guard Enter goes to the answer"
     );
     assert!(closed, "which copies it and closes");
+}
+
+#[test]
+fn an_answer_from_a_builtin_is_visible_and_returns_to_the_same_filtered_row() {
+    for (case, exit) in [
+        ("answer_builtin_back", Key::Escape),
+        ("answer_builtin_copy", Key::Enter),
+    ] {
+        in_launcher(case, 0, move |cx| {
+            let (app, window) = launcher(cx, Jev::Off);
+            type_into_launcher(cx, window, &app, "release");
+            app.update(cx, |app, cx| {
+                app.transition_current_view_and_rekey_main_automation_surface(
+                    crate::AppView::BrowseKitsView {
+                        query: "release".into(),
+                        selected_index: 1,
+                        results: vec![
+                            crate::KitStoreSearchResult {
+                                name: "first".into(),
+                                full_name: "owned/first".into(),
+                                ..Default::default()
+                            },
+                            crate::KitStoreSearchResult {
+                                name: "selected".into(),
+                                full_name: "owned/selected".into(),
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                );
+                app.pending_placeholder = Some("Search kits".into());
+                app.one_window_open_local_answer(
+                    "Requested access",
+                    "Review only.".into(),
+                    "owned/selected",
+                    Source::YourWords,
+                    cx,
+                );
+                assert!(
+                    matches!(app.current_view, crate::AppView::ScriptList),
+                    "the answer must replace the painted kit list immediately"
+                );
+                assert!(
+                    app.collect_visible_elements(100, cx)
+                        .elements
+                        .iter()
+                        .any(|e| e.semantic_id == "answer:card"),
+                    "the visible collector must expose the answer instead of the kit row"
+                );
+                // Replacing a hosted answer keeps the original source view as the back target.
+                app.one_window_open_local_answer(
+                    "More detail",
+                    "Nothing has been installed.".into(),
+                    "owned/selected",
+                    Source::YourWords,
+                    cx,
+                );
+            });
+            mount_launcher(cx, window, &app);
+            wait(cx, ENTER_GUARD_MS);
+            key(&app, cx, exit.clone());
+            wait(cx, 20);
+            app.update(cx, |app, cx| {
+                let crate::AppView::BrowseKitsView {
+                    query,
+                    selected_index,
+                    results,
+                } = &app.current_view
+                else {
+                    panic!("closing the review must restore the kit list");
+                };
+                assert_eq!(query, "release");
+                assert_eq!(*selected_index, 1);
+                assert_eq!(results[*selected_index].full_name, "owned/selected");
+                assert_eq!(app.filter_text, "release");
+                assert_eq!(app.gpui_input_state.read(cx).value().to_string(), "release");
+                assert!(app.one_window_hosted_view().is_none());
+                assert!(
+                    !app.collect_visible_elements(100, cx)
+                        .elements
+                        .iter()
+                        .any(|e| e.semantic_id.starts_with("answer:")),
+                    "no hidden answer survives underneath the restored list"
+                );
+            });
+            if exit == Key::Enter {
+                assert_eq!(
+                    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                        .as_deref(),
+                    Some("Nothing has been installed.")
+                );
+            }
+        });
+    }
 }

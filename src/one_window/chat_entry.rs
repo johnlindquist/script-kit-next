@@ -11,7 +11,7 @@ use sk_one_window::{Event, Subject, SubjectKind};
 
 pub(crate) use crate::ai::agent_chat::ui::entry::ChatEntry;
 use crate::ai::message_parts::AiContextPart;
-use crate::{AppView, FocusTarget, ScriptListApp};
+use crate::{AppView, ScriptListApp};
 
 /// The row ⌘K offers after what it staged's own action: the chat opens about it.
 pub(crate) const ABOUT_KEY: &str = "chat:about";
@@ -201,12 +201,7 @@ impl ScriptListApp {
     /// The chat and past chats are under the launcher's input: another view steps aside until
     /// they close, and a hidden window shows.
     pub(crate) fn one_window_leave_for_chat(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.current_view, AppView::ScriptList) {
-            let from = self.current_view.clone();
-            let focus = Self::tab_ai_return_focus_target_for_view(&from);
-            self.one_window_host.work.return_to = Some((from, focus));
-            self.restore_current_view_with_focus(AppView::ScriptList, FocusTarget::MainFilter);
-        }
+        self.one_window_leave_for_hosted_view(cx);
         if !script_kit_gpui::is_main_window_visible() {
             self.dispatch_window_event(
                 crate::window_orchestrator::WindowEvent::ShowMain { activate_app: true },
@@ -216,8 +211,8 @@ impl ScriptListApp {
     }
 
     /// After each turn of the reducer: the SDK can tell whether the chat is showing, and the view
-    /// that stepped aside for the chat comes back once the chat and whatever it opened have
-    /// closed.
+    /// that stepped aside for a hosted view comes back once that view and whatever it opened
+    /// have closed.
     pub(crate) fn one_window_after_turn(&mut self) {
         crate::ai::agent_chat::ui::entry::note_chat_on_top(
             self.one_window
@@ -228,9 +223,14 @@ impl ScriptListApp {
         if self.one_window.in_view() {
             return;
         }
-        if let Some((view, focus)) = self.one_window_host.work.return_to.take() {
+        if let Some(saved) = self.one_window_host.work.return_to.take() {
             if matches!(self.current_view, AppView::ScriptList) {
-                self.restore_current_view_with_focus(view, focus);
+                self.restore_current_view_with_focus(saved.view, saved.focus);
+                self.pending_placeholder = Some(saved.placeholder);
+                if let Some(words) = saved.words {
+                    self.filter_text = words;
+                    self.pending_filter_sync = true;
+                }
             }
         }
     }

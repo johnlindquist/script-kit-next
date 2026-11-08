@@ -43,6 +43,13 @@ pub(crate) struct ModelThread {
     _observer: Subscription,
 }
 
+pub(super) struct ViewReturn {
+    pub(super) view: AppView,
+    pub(super) focus: FocusTarget,
+    pub(super) words: Option<String>,
+    pub(super) placeholder: String,
+}
+
 #[derive(Default)]
 pub(crate) struct WorkHost {
     pub(crate) chat: Option<ModelThread>,
@@ -52,8 +59,8 @@ pub(crate) struct WorkHost {
     /// What waits in the line for the chat's next turn, by the key its subject carries.
     pub(crate) parts: HashMap<String, crate::ai::message_parts::AiContextPart>,
     pub(crate) next_part: u64,
-    /// The view that stepped aside for the chat, and where its focus goes back.
-    pub(crate) return_to: Option<(AppView, FocusTarget)>,
+    /// The view that stepped aside for hosted content, and where its focus goes back.
+    pub(super) return_to: Option<ViewReturn>,
     /// What ⌘K staged, for "Ask the model about it".
     pub(crate) about: Option<crate::ai::message_parts::AiContextPart>,
 }
