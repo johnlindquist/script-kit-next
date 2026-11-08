@@ -458,3 +458,65 @@ fn a_staged_dialog_is_the_same_entity_the_actions_come_from() {
         "surfaces outside the app see what the main window staged"
     );
 }
+
+#[test]
+fn staged_actions_focus_the_visible_input_for_real_keys() {
+    in_launcher("staged_visible_input_focus", 0, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        in_window(cx, window, &app, |app, window, cx| {
+            app.transition_current_view_and_rekey_main_automation_surface(
+                AppView::FavoritesBrowseView {
+                    filter: String::new(),
+                    selected_index: 0,
+                },
+            );
+            assert!(app.one_window_toggle_prompt_actions(
+                crate::ActionsDialogHost::Favorites,
+                "Selected favorite".into(),
+                ScriptListApp::favorites_actions_for_dialog(),
+                window,
+                cx,
+            ));
+        });
+        mount_launcher(cx, window, &app);
+        in_window(cx, window, &app, |app, window, cx| {
+            let (_, dialog) = app.one_window_view_staged().expect("staged actions");
+            assert!(
+                dialog.read(cx).search_input_is_focused(window, cx),
+                "the visible input owns focus, not the unmounted dialog root"
+            );
+        });
+        for ch in "cop".chars() {
+            cx.dispatch_keystroke(
+                window,
+                gpui::Keystroke {
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                    modifiers: Default::default(),
+                },
+            );
+            wait(cx, 20);
+        }
+        app.update(cx, |app, cx| {
+            let (_, dialog) = app.one_window_view_staged().expect("still staged");
+            assert_eq!(dialog.read(cx).search_text, "cop");
+            assert_eq!(
+                staged_action_rows(dialog.read(cx))
+                    .iter()
+                    .map(|row| row.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["Copy Script URL"]
+            );
+        });
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("escape").unwrap());
+        wait(cx, 20);
+        app.update(cx, |app, _| {
+            assert!(app.one_window_view_staged().is_none());
+            assert!(!app.show_actions_popup);
+            assert!(matches!(
+                app.current_view,
+                AppView::FavoritesBrowseView { .. }
+            ));
+        });
+    });
+}

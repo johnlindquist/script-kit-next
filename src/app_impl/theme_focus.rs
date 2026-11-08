@@ -310,9 +310,22 @@ impl ScriptListApp {
                 self.focused_input = FocusedInput::MainFilter;
             }
             FocusTarget::ActionsDialog => {
-                if let Some(ref dialog) = self.actions_dialog {
-                    let fh = dialog.read(cx).focus_handle.clone();
-                    window.focus(&fh, cx);
+                let staged = self.one_window_view_staged().is_some();
+                if let Some(dialog) = self.actions_dialog.clone() {
+                    if staged {
+                        // The dialog root is not mounted when its rows are staged.
+                        // Focus the input drawn in the main window so ordinary keys
+                        // reach that input and the staged view's capture handler.
+                        let focused = dialog.update(cx, |dialog, cx| {
+                            dialog.focus_search_input(window, cx)
+                        });
+                        if !focused {
+                            window.focus(&self.focus_handle, cx);
+                        }
+                    } else {
+                        let fh = dialog.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
+                    }
                     self.focused_input = FocusedInput::ActionsSearch;
                 }
             }
