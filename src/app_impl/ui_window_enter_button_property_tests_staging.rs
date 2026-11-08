@@ -145,6 +145,10 @@ fn open_arg_prompt(app: &mut ScriptListApp) {
         sdk_action("Open Details"),
         sdk_action("Pin It"),
     ];
+    open_arg_prompt_with_actions(app, actions);
+}
+
+fn open_arg_prompt_with_actions(app: &mut ScriptListApp, actions: Vec<ProtocolAction>) {
     app.current_view = AppView::ArgPrompt {
         id: "arg-staging".to_string(),
         placeholder: "Pick a fruit".to_string(),
@@ -244,6 +248,97 @@ fn staged_footer_runs_the_named_sdk_action_instead_of_submitting_the_choice() {
             "the capsule runs its named SDK callback once, never submits Banana: {sent:?}");
         assert!(staged(&app, cx).is_none());
         assert!(app.update(cx, |app, _| matches!(app.current_view, AppView::ArgPrompt { .. })));
+    });
+}
+
+#[test]
+fn staged_action_enter_does_not_return_to_an_earlier_owner_while_typing_forward() {
+    in_launcher("staged_enter_forward", 53, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        in_window(cx, window, &app, |app, window, cx| {
+            app.response_sender = Some(sender);
+            open_arg_prompt_with_actions(app, vec![
+                sdk_action("Run"), sdk_action("Edit Script"), sdk_action("Copy Script URL"),
+            ]);
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "c");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Copy Script URL"));
+        type_text(cx, window, &app, "r");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Edit Script"));
+        type_text(cx, window, &app, "l");
+        let paused = staged(&app, cx).unwrap();
+        assert_eq!(paused.drawn, ["Copy Script URL"], "the earlier match is still available");
+        assert_eq!(paused.highlighted, None, "typing cannot give the earlier action Enter again");
+        assert_eq!(paused.enter.as_deref(), Some("Choose an action"));
+        in_window(cx, window, &app, |app, window, cx| {
+            let footer = app.main_window_footer_config_with_cx(Some(cx)).unwrap();
+            assert!(!footer.buttons.iter().find(|b| b.action == FooterAction::Run).unwrap().enabled);
+            app.dispatch_main_window_footer_action(FooterAction::Run, window, cx, "unselected_stage_test");
+        });
+        assert!(press(cx, window, &app, "enter"));
+        assert!(receiver.try_iter().next().is_none(), "unselected actions cannot submit Banana or a callback");
+        assert!(staged(&app, cx).is_some());
+
+        assert!(press(cx, window, &app, "down"));
+        let picked = staged(&app, cx).unwrap();
+        assert_eq!(picked.highlighted.as_deref(), Some("Copy Script URL"));
+        assert_eq!(picked.enter, picked.highlighted, "an explicit choice may reclaim Enter");
+        in_window(cx, window, &app, |app, window, cx| {
+            app.dispatch_main_window_footer_action(FooterAction::Run, window, cx, "chosen_stage_test");
+        });
+        wait(cx, 20);
+        let sent = receiver.try_iter().collect::<Vec<_>>();
+        assert!(matches!(sent.as_slice(), [Message::ActionTriggered { action, .. }] if action == "Copy Script URL"),
+            "the chosen callback runs exactly once, never the underlying prompt: {sent:?}");
+        assert!(staged(&app, cx).is_none());
+    });
+}
+
+#[test]
+fn staged_action_backspace_and_exact_names_can_choose_an_earlier_owner() {
+    in_launcher("staged_enter_edit", 59, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        in_window(cx, window, &app, |app, window, cx| {
+            open_arg_prompt_with_actions(app, vec![sdk_action("Alpha"), sdk_action("Al")]);
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "a");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Alpha"));
+        type_text(cx, window, &app, "l");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Al"));
+        type_text(cx, window, &app, "p");
+        assert_eq!(staged(&app, cx).unwrap().highlighted, None);
+        press(cx, window, &app, "backspace");
+        press(cx, window, &app, "backspace");
+        assert_eq!(staged(&app, cx).unwrap().enter.as_deref(), Some("Alpha"), "editing back starts a new sentence");
+        type_text(cx, window, &app, "lp");
+        assert_eq!(staged(&app, cx).unwrap().highlighted, None);
+        type_text(cx, window, &app, "ha");
+        let exact = staged(&app, cx).unwrap();
+        assert_eq!(exact.highlighted.as_deref(), Some("Alpha"), "finishing the exact name is deliberate");
+        assert_eq!(exact.enter, exact.highlighted);
+    });
+}
+
+#[test]
+fn an_explicit_staged_choice_keeps_enter_when_typing_continues() {
+    in_launcher("staged_enter_after_navigation", 61, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        in_window(cx, window, &app, |app, window, cx| {
+            open_arg_prompt_with_actions(app, vec![
+                sdk_action("Run"), sdk_action("Edit Script"), sdk_action("Copy Script URL"),
+            ]);
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        type_text(cx, window, &app, "crl");
+        assert_eq!(staged(&app, cx).unwrap().highlighted, None);
+        press(cx, window, &app, "down");
+        type_text(cx, window, &app, " ");
+        let continued = staged(&app, cx).unwrap();
+        assert_eq!(continued.highlighted.as_deref(), Some("Copy Script URL"));
+        assert_eq!(continued.enter, continued.highlighted, "typing does not undo the explicit choice");
     });
 }
 

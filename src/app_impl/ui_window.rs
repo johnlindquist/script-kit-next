@@ -632,8 +632,13 @@ impl ScriptListApp {
             matches!(self.current_view, AppView::ScriptList) && self.one_window_owns_list();
         let run = if self.one_window_view_staged().is_some() {
             let selected = self.one_window_staged_enter_label();
+            let unselected = if self.one_window.staged().is_some_and(|stage| !stage.rows.is_empty()) {
+                "Choose an action"
+            } else {
+                "No matching action"
+            };
             main_window_run_footer_button(
-                selected.unwrap_or("No matching action").to_owned(),
+                selected.unwrap_or(unselected).to_owned(),
                 footer_disabled,
                 selected.is_none().then_some("Choose a matching action"),
             )

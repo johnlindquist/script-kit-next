@@ -612,7 +612,7 @@ impl ListState {
             .names
             .iter()
             .filter(|r| !r.fallback && r.is_strong())
-            .map(|r| r.key.as_str());
+            .map(|r| (r.key.as_str(), false));
         self.steady.names(strong);
     }
 

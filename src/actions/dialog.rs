@@ -851,6 +851,8 @@ pub struct ActionsDialog {
     /// True only after explicit keyboard, pointer, or scroll navigation.
     /// Automatic/default selection must not gain identity across refreshes.
     actions_selection_user_moved: bool,
+    /// In-place actions obey the main input's forward-typing Enter ownership rule.
+    staged_enter_steady: Option<sk_one_window::steady::Steady>,
     semantic_revision: u64,
     data_generation: u64,
     presentation_revision: u64,
@@ -1287,6 +1289,7 @@ impl ActionsDialog {
             last_scroll_time: None,
             pending_scrollbar_scroll_top_y: None,
             actions_selection_user_moved: false,
+            staged_enter_steady: None,
             semantic_revision: 1,
             data_generation: 1,
             presentation_revision: 1,
@@ -1995,6 +1998,25 @@ impl ActionsDialog {
             self.clear_mouse_submit_arm();
         }
 
+        if !self.actions_selection_user_moved {
+            if let Some(steady) = self.staged_enter_steady.as_mut() {
+                // Local action matches arrive synchronously. Reuse the reducer's ownership
+                // history without a reading-settle timer, and keep rows available to navigation.
+                steady.on_text(0, &self.search_text, false);
+                let exact = self.search_text.trim().to_lowercase();
+                let owner = steady
+                    .names(self.filtered_actions.iter().filter_map(|&index| {
+                        let action = self.actions.get(index)?;
+                        Some((action.id.as_str(), action.title.to_lowercase() == exact))
+                    }))
+                    .map(str::to_owned);
+                self.selected_index = None;
+                if let Some(owner) = owner {
+                    self.restore_selected_action_id(&owner);
+                }
+            }
+        }
+
         tracing::info!(
             target: "script_kit::actions",
             ?policy,
@@ -2022,6 +2044,7 @@ impl ActionsDialog {
         self.actions_selection_user_moved = false;
         self.selected_index = initial_selection_index(&self.grouped_items);
         self.clear_mouse_submit_arm();
+        self.restart_staged_enter();
 
         if !self.grouped_items.is_empty() {
             self.scroll_to_selected();
@@ -2053,6 +2076,7 @@ impl ActionsDialog {
             self.selected_index = initial_selection_index(&self.grouped_items);
             self.clear_mouse_submit_arm();
         }
+        self.restart_staged_enter();
 
         if !self.grouped_items.is_empty() {
             self.scroll_to_selected();
@@ -3304,7 +3328,32 @@ impl ActionsDialog {
         self.config.search_position = SearchPosition::Top;
         self.hide_search = false;
         self.skip_track_focus = true;
+        self.staged_enter_steady = Some(Default::default());
+        self.remember_staged_enter_selection();
         self.ensure_search_input(window, cx);
+    }
+
+    fn remember_staged_enter_selection(&mut self) {
+        let selected = self.get_selected_action_id();
+        if let Some(steady) = self.staged_enter_steady.as_mut() {
+            steady.on_text(0, &self.search_text, false);
+            steady.names(selected.as_deref().map(|id| (id, true)));
+        }
+    }
+
+    fn restart_staged_enter(&mut self) {
+        if self.staged_enter_steady.is_some() {
+            self.staged_enter_steady = Some(Default::default());
+            self.remember_staged_enter_selection();
+        }
+    }
+
+    fn replace_search_text(&mut self, text: String) {
+        if self.actions_selection_user_moved {
+            self.remember_staged_enter_selection();
+        }
+        self.search_text = text;
+        self.actions_selection_user_moved = false;
     }
 
     /// Install the entity-backed Actions search input once a host window exists.
@@ -3379,8 +3428,7 @@ impl ActionsDialog {
         if self.search_text == value {
             return;
         }
-        self.search_text = value;
-        self.actions_selection_user_moved = false;
+        self.replace_search_text(value);
         self.refilter();
         cx.notify();
     }
@@ -3535,8 +3583,7 @@ impl ActionsDialog {
         cx: &mut Context<Self>,
     ) {
         if self.search_input.is_none() {
-            self.search_text = text;
-            self.actions_selection_user_moved = false;
+            self.replace_search_text(text);
             self.refilter();
             cx.notify();
             return;
@@ -3813,8 +3860,7 @@ impl ActionsDialog {
     /// canonical editor and history owner.
     #[cfg(test)]
     pub(crate) fn set_search_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.search_text = text;
-        self.actions_selection_user_moved = false;
+        self.replace_search_text(text);
         self.refilter();
         cx.notify();
     }
