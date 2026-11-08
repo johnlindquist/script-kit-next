@@ -1175,6 +1175,8 @@ pub type OnHoverCallback = Box<dyn Fn(usize, bool) + 'static>;
 #[derive(IntoElement)]
 pub struct ListItem {
     name: SharedString,
+    /// Prose can use the second text line without changing the row's height.
+    wrap_name: bool,
     description: Option<String>,
     shortcut: Option<String>,
     shortcut_tokens: Option<Vec<String>>,
@@ -1254,6 +1256,7 @@ impl ListItem {
         };
         Self {
             name: name_sanitized,
+            wrap_name: false,
             description: None,
             shortcut: None,
             shortcut_tokens: None,
@@ -1288,6 +1291,13 @@ impl ListItem {
     /// Override row metrics while preserving the shared ListItem render anatomy.
     pub fn metrics_override(mut self, metrics: ListItemMetricsOverride) -> Self {
         self.metrics_override = Some(metrics);
+        self
+    }
+
+    /// Let a prose title use both text lines when there is no description.
+    /// List rows retain their shared fixed height and normal title styling.
+    pub fn wrap_name(mut self, wrap: bool) -> Self {
+        self.wrap_name = wrap;
         self
     }
 
@@ -1766,6 +1776,7 @@ impl RenderOnce for ListItem {
         } else {
             metrics.name_weight
         };
+        let wrap_name = self.wrap_name && self.description.is_none();
         let name_element = if let Some(ref indices) = self.highlight_indices {
             // Build StyledText with highlighted matched characters.
             let highlight_color = if disabled {
@@ -1813,7 +1824,8 @@ impl RenderOnce for ListItem {
                     "list-name".into(),
                     item_index as u64,
                 ))
-                .whitespace_nowrap()
+                .when(wrap_name, |name| name.whitespace_normal().line_clamp(2))
+                .when(!wrap_name, |name| name.whitespace_nowrap())
                 .line_height(px(metrics.name_line_height))
                 .text_color(base_color)
                 .child(styled)
@@ -1837,7 +1849,8 @@ impl RenderOnce for ListItem {
                     "list-name".into(),
                     item_index as u64,
                 ))
-                .whitespace_nowrap()
+                .when(wrap_name, |name| name.whitespace_normal().line_clamp(2))
+                .when(!wrap_name, |name| name.whitespace_nowrap())
                 .line_height(px(metrics.name_line_height))
                 .text_color(name_color)
                 .child(self.name)

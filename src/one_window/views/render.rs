@@ -333,10 +333,12 @@ impl ScriptListApp {
                 } else {
                     (row.title, row.description, None)
                 };
+            let wrap_prose = row.id.starts_with("answer:line:");
             let item = ListItem::new(title, colors)
                 .index(ix)
                 .selected(row.selected)
                 .main_menu_theme(theme)
+                .wrap_name(wrap_prose)
                 .semantic_id_opt(Some(row.id))
                 .leading_accessory_opt(label)
                 .description_opt(detail);
@@ -393,6 +395,7 @@ impl ScriptListApp {
                 .relative()
                 .w_full()
                 .h_full()
+                .bg(crate::components::subject_tab_bar::panel_color(&self.theme))
                 .flex()
                 .flex_col()
                 .pt(crate::main_list_header_overlay_height(theme.def()))
