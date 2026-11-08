@@ -1808,3 +1808,44 @@ test("search metadata references are refused in unopted default inspection and c
     expect(client.targets).toEqual([initial]);
   }
 });
+
+
+test("theme preview declares only an after-effect and keeps strict action identity", async () => {
+  for (const destination of ["ThemeChooserView", "ScriptList"]) {
+    const { client } = clientFixture(); const target = await client.mount("main.script-list");
+    const expected = { ...client.targets[0]!, appViewVariant: "ThemeChooserView" };
+    client.driver.request = async command => {
+      expect(command.expected).toEqual(expected);
+      return { type: "simulateGpuiEventResult", requestId: "preview", actionReceipt: {
+        requestId: "preview", operationId: "theme-key", before: expected,
+        after: { ...expected, appViewVariant: destination, themeRevision: expected.themeRevision + 1 },
+        dispatchCompleted: true, effect: { kind: "stateChanged", owner: "main", revision: 2 },
+      } };
+    };
+    await expect(client.act(target, { type: "key", key: destination === "ScriptList" ? "escape" : "down" }, expected, { themePreview: true })).resolves.toBeDefined();
+    expect(client.targets[0]?.themeRevision).toBe(expected.themeRevision + 1);
+  }
+});
+
+test("theme preview cannot authorize another view, an undeclared change, a rebound or a regressed revision", async () => {
+  for (const fault of ["foreign-owner", "undeclared", "rebound", "regression", "foreign-destination"] as const) {
+    const { client, requests } = clientFixture(); const target = await client.mount("main.script-list");
+    const expected = { ...client.targets[0]!, appViewVariant: fault === "foreign-owner" ? "ScriptList" : "ThemeChooserView" };
+    let dispatched = 0;
+    client.driver.request = async () => {
+      dispatched++;
+      const before = { ...expected, themeRevision: expected.themeRevision + (fault === "rebound" ? 1 : 0) };
+      return { type: "simulateGpuiEventResult", requestId: "preview", actionReceipt: {
+        requestId: "preview", operationId: "theme-key", before,
+        after: { ...before, appViewVariant: fault === "foreign-destination" ? "FavoritesBrowseView" : before.appViewVariant,
+          themeRevision: before.themeRevision + (fault === "regression" ? -1 : 1) },
+        dispatchCompleted: true, effect: { kind: "stateChanged", owner: "main", revision: 2 },
+      } };
+    };
+    const call = client.act(target, { type: "key", key: "down" }, expected, fault === "undeclared" ? {} : { themePreview: true });
+    await expect(call).rejects.toThrow(fault === "foreign-owner" ? "invalid_action_transition" : fault === "rebound" ? "action_expectation_rebound" : "action_identity_mismatch");
+    expect(dispatched).toBe(fault === "foreign-owner" ? 0 : 1);
+    expect(requests).toHaveLength(1); // The caller's explicit observation was not refreshed.
+    expect(client.targets[0]).toEqual(initial);
+  }
+});

@@ -62,6 +62,9 @@ export type OwnedAction =
   | { type: "select"; semanticId: string; submit?: boolean }
   | { type: "openActions" }
   | { type: "gpuiEvent"; event: Json; frame?: CompletedFrameIdentity };
+/** A theme chooser action can deliberately publish a preview or restore it on exit.
+ * This declares only the after-effect; its exact pre-action identity is still required. */
+export interface OwnedActionTransition { readonly themePreview?: true }
 export type FixtureControl =
   | ({ family: "agentChat" } & (
       { operation: "submit" | "mutateInputBeforePaint"; text: string } |
@@ -642,11 +645,14 @@ export class OwnedEvaluationClient {
     if (facet === "text") return { ...response, elements: (response.elements ?? []).filter((element: Json) => typeof element.text === "string" || typeof element.label === "string") };
     return response;
   }
-  async act(target: AutomationInstance, action: OwnedAction, expected?: AutomationTargetSnapshot): Promise<Json> {
+  async act(target: AutomationInstance, action: OwnedAction, expected?: AutomationTargetSnapshot, transition: OwnedActionTransition = {}): Promise<Json> {
     // Explicit observations are authority, not hints. In particular, never heal a stale target.
     const before = expected ?? (await this.inspect(target)).targetIdentity ?? this.mounted.get(`${target.id}:${target.generation}`)!;
     const expectedIssues = evaluatorTargetIssues(target, before);
     if (expectedIssues.length) throw new EvaluationContractError("invalid_action_expectation", expectedIssues);
+    if (Object.keys(transition).some(key => key !== "themePreview") ||
+        (transition.themePreview !== undefined && (transition.themePreview !== true || before.appViewVariant !== "ThemeChooserView")))
+      throw new EvaluationContractError("invalid_action_transition");
     if (action.type === "gpuiEvent" && /^(mouse|scroll)/.test(action.event.type)) {
       const frameIssues = completedFrameIssues(target, action.frame!, this.identity, before);
       if (!action.frame || action.frame.target.frameGeneration !== before.frameGeneration || frameIssues.length)
@@ -668,8 +674,15 @@ export class OwnedEvaluationClient {
     if (!receipt || receipt.requestId !== result.requestId || !receipt.operationId)
       throw new EvaluationContractError("completed_action_receipt_required");
     const issues = evaluatorTargetIssues(target, receipt.before);
-    if (receipt.after) issues.push(...declaredTransitionIssues(receipt.before, receipt.after,
-      ["appViewVariant", "targetGeneration", "surfaceGeneration", "dataGeneration", "presentationRevision", "frameGeneration"]));
+    if (receipt.after) {
+      const allowed: (keyof AutomationTargetSnapshot)[] =
+        ["appViewVariant", "targetGeneration", "surfaceGeneration", "dataGeneration", "presentationRevision", "frameGeneration"];
+      if (transition.themePreview) allowed.push("themeRevision");
+      issues.push(...declaredTransitionIssues(receipt.before, receipt.after, allowed));
+      if (transition.themePreview && receipt.after.themeRevision !== receipt.before.themeRevision &&
+          !["ThemeChooserView", "ScriptList"].includes(receipt.after.appViewVariant))
+        issues.push("theme_preview_destination_mismatch");
+    }
     if (issues.length) throw new EvaluationContractError("action_identity_mismatch", issues);
     if (receipt.effect.kind === "refused") throw new DriverCommandRefused(receipt.effect.code, result.requestId);
     const coordinateAction = action.type === "gpuiEvent" && /^(mouse|scroll)/.test(action.event.type);
