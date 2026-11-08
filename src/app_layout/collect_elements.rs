@@ -603,9 +603,9 @@ impl ScriptListApp {
                 filter,
                 selected_index,
             } => {
-                let rows = self.filtered_favorite_ids_for_filter(filter);
-                ElementCollectionOutcome::complete_from(
-                    "favoritesBrowse",
+                let favorites = self.favorite_rows_for_filter(filter);
+                let rows = favorites.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+                let (mut elements, total) =
                     self.collect_filterable_rows_with_info_empty(FilterableRowsCollection {
                         input_name: "favorites-filter",
                         input_value: filter.clone(),
@@ -616,8 +616,22 @@ impl ScriptListApp {
                         rows: &rows,
                         selected_index: *selected_index,
                         limit,
-                    }),
-                )
+                    });
+                for element in &mut elements {
+                    if element.element_type == protocol::ElementType::Choice {
+                        if let Some((index, row)) = element
+                            .index
+                            .and_then(|index| favorites.get(index).map(|row| (index, row)))
+                        {
+                            // Keep the stored source in the identity; expose the exact painted label.
+                            element.semantic_id = row.semantic_id(index);
+                            element.text = Some(row.name.clone());
+                            element.action_disabled = (!row.available)
+                                .then(|| "Source unavailable or ambiguous".to_owned());
+                        }
+                    }
+                }
+                ElementCollectionOutcome::complete_from("favoritesBrowse", (elements, total))
             }
 
             AppView::SdkReferenceView {
@@ -1628,6 +1642,15 @@ impl ScriptListApp {
                         "Results"
                     },
                     self.file_search_loading.then_some("Indexing files"),
+                )),
+                AppView::FavoritesBrowseView { filter, .. } => Some((
+                    "favorites",
+                    if filter.trim().is_empty() {
+                        "Favorites"
+                    } else {
+                        "Results"
+                    },
+                    None,
                 )),
                 AppView::SettingsView { filter, .. } => Some((
                     "settings",

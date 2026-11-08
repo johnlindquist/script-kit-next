@@ -1,5 +1,8 @@
 //! User favorites: persistent pinned-script list with ordering and sync.
 
+mod resolve;
+pub(crate) use resolve::{resolve_favorite, FavoriteRow, FavoriteTarget};
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;

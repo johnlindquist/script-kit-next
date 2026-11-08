@@ -24,7 +24,7 @@ impl ScriptListApp {
             Action::new(
                 "favorites_copy_script_url",
                 "Copy Script URL",
-                Some("Copy the selected favorite's scriptkit://run URL".to_string()),
+                Some("Copy a link to run the selected favorite".to_string()),
                 ActionCategory::ScriptContext,
             )
             .with_section("Actions")
@@ -313,7 +313,8 @@ impl ScriptListApp {
 
         let theme_arc = std::sync::Arc::clone(&self.theme);
         let actions = Self::favorites_actions_for_dialog();
-        let title = selected_id.clone();
+        let title = self.favorite_row(&selected_id).name;
+        let search_placeholder = title.clone();
         let dialog = cx.new(move |cx| {
             let focus_handle = cx.focus_handle();
             let mut dialog = ActionsDialog::with_config(
@@ -326,7 +327,7 @@ impl ScriptListApp {
                     section_style: crate::actions::SectionStyle::Headers,
                     anchor: crate::actions::AnchorPosition::Top,
                     show_icons: true,
-                    search_placeholder: Some(selected_id),
+                    search_placeholder: Some(search_placeholder),
                     show_context_header: false,
                     ..crate::actions::ActionsDialogConfig::default()
                 },

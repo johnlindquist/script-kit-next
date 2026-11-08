@@ -175,14 +175,12 @@ impl ScriptListApp {
                 else {
                     return DispatchOutcome::not_handled();
                 };
-                let Some(favorite_id) = self.selected_favorite_id() else {
+                let Some(deeplink_url) = self.selected_favorite_deeplink() else {
                     return DispatchOutcome::error(
                         crate::action_helpers::ERROR_ACTION_FAILED,
-                        favorites_action.selection_required_message(),
+                        "Couldn't copy favorite URL: Source unavailable or ambiguous",
                     );
                 };
-                let deeplink_name = crate::actions::to_deeplink_name(&favorite_id);
-                let deeplink_url = format!("scriptkit://run/{}", deeplink_name);
                 self.copy_to_clipboard_with_feedback(
                     &deeplink_url,
                     favorites_action.copied_url_hud(&deeplink_url),

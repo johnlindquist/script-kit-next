@@ -75,39 +75,22 @@ impl FavoritesEmptyState {
 }
 
 impl ScriptListApp {
+    fn favorite_row(&self, id: &str) -> crate::favorites::FavoriteRow {
+        crate::favorites::FavoriteRow::resolve(id, &self.scripts, &self.scriptlets)
+    }
+
     fn favorite_filter_matches(&self, id: &str, filter: &str) -> bool {
-        if filter.is_empty() {
-            return true;
-        }
+        self.favorite_row(id).matches_filter(filter)
+    }
 
-        let filter_lower = filter.to_lowercase();
-        let display_name = self
-            .scripts
+    pub(crate) fn favorite_rows_for_filter(
+        &self,
+        filter: &str,
+    ) -> Vec<crate::favorites::FavoriteRow> {
+        self.filtered_favorite_ids_for_filter(filter)
             .iter()
-            .find(|s| s.name == id)
-            .map(|s| s.name.as_str())
-            .or_else(|| {
-                self.scriptlets
-                    .iter()
-                    .find(|sl| sl.name == id)
-                    .map(|sl| sl.name.as_str())
-            })
-            .unwrap_or(id);
-        let description = self
-            .scripts
-            .iter()
-            .find(|s| s.name == id)
-            .and_then(|s| s.description.as_deref())
-            .or_else(|| {
-                self.scriptlets
-                    .iter()
-                    .find(|sl| sl.name == id)
-                    .and_then(|sl| sl.description.as_deref())
-            })
-            .unwrap_or("");
-
-        display_name.to_lowercase().contains(&filter_lower)
-            || description.to_lowercase().contains(&filter_lower)
+            .map(|id| self.favorite_row(id))
+            .collect()
     }
 
     pub(crate) fn filtered_favorite_ids_for_filter(&self, filter: &str) -> Vec<String> {
@@ -135,14 +118,17 @@ impl ScriptListApp {
 
     pub(crate) fn selected_favorite_source_path(&self) -> Option<(String, std::path::PathBuf)> {
         let id = self.selected_favorite_id()?;
-        if let Some(script) = self.scripts.iter().find(|s| s.name == id) {
-            return Some((id, script.path.clone()));
-        }
+        let target = crate::favorites::resolve_favorite(&id, &self.scripts, &self.scriptlets)?;
+        Some((id, target.source_path()?))
+    }
 
-        let scriptlet = self.scriptlets.iter().find(|sl| sl.name == id)?;
-        let file_path = scriptlet.file_path.as_ref()?;
-        let path_str = file_path.split('#').next().unwrap_or(file_path);
-        Some((id, std::path::PathBuf::from(path_str)))
+    fn favorite_deeplink(&self, id: &str) -> Option<String> {
+        let target = crate::favorites::resolve_favorite(id, &self.scripts, &self.scriptlets)?;
+        crate::config::command_id_to_deeplink(&target.command_id()).ok()
+    }
+
+    pub(crate) fn selected_favorite_deeplink(&self) -> Option<String> {
+        self.favorite_deeplink(&self.selected_favorite_id()?)
     }
 
     fn clamp_favorites_selection(&mut self) {
@@ -175,57 +161,8 @@ impl ScriptListApp {
         selected_index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Load favorites and resolve to script/scriptlet names
-        let favorites = script_kit_gpui::favorites::load_favorites().unwrap_or_default();
-
-        let resolved: Vec<(String, String)> = favorites
-            .script_ids
-            .iter()
-            .map(|id| {
-                let display_name = self
-                    .scripts
-                    .iter()
-                    .find(|s| s.name == *id)
-                    .map(|s| s.name.clone())
-                    .or_else(|| {
-                        self.scriptlets
-                            .iter()
-                            .find(|sl| sl.name == *id)
-                            .map(|sl| sl.name.clone())
-                    })
-                    .unwrap_or_else(|| id.clone());
-                let description = self
-                    .scripts
-                    .iter()
-                    .find(|s| s.name == *id)
-                    .and_then(|s| s.description.clone())
-                    .or_else(|| {
-                        self.scriptlets
-                            .iter()
-                            .find(|sl| sl.name == *id)
-                            .and_then(|sl| sl.description.clone())
-                    })
-                    .unwrap_or_default();
-                (id.clone(), format!("{}\x00{}", display_name, description))
-            })
-            .collect();
-
-        let filter_lower = filter.to_lowercase();
-        let filtered: Vec<(usize, &str, &str, &str)> = resolved
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (id, packed))| {
-                let (name, desc) = packed.split_once('\x00').unwrap_or((packed, ""));
-                if filter.is_empty()
-                    || name.to_lowercase().contains(&filter_lower)
-                    || desc.to_lowercase().contains(&filter_lower)
-                {
-                    Some((idx, id.as_str(), name, desc))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // One source-qualified projection supplies the renderer, filter and inspection.
+        let filtered = self.favorite_rows_for_filter(&filter);
 
         let count = filtered.len();
         let list_colors = ListItemColors::from_theme(&self.theme);
@@ -234,34 +171,41 @@ impl ScriptListApp {
         let list_items: Vec<AnyElement> = filtered
             .iter()
             .enumerate()
-            .map(
-                |(display_idx, (_original_idx, fav_id, name, description))| {
-                    let is_selected = display_idx == selected_index;
-                    let fav_id_owned = fav_id.to_string();
-                    let entity_clone = entity.clone();
+            .map(|(display_idx, row)| {
+                let is_selected = display_idx == selected_index;
+                let fav_id_owned = row.id.clone();
+                let semantic_id = row.semantic_id(display_idx);
+                let selector = semantic_id.clone();
+                let entity_clone = entity.clone();
 
-                    div()
-                        .id(display_idx)
-                        .cursor_pointer()
-                        .on_click(move |_event, window, cx| {
-                            if let Some(app) = entity_clone.upgrade() {
-                                app.update(cx, |this, cx| {
-                                    this.run_favorite(&fav_id_owned, window, cx);
-                                });
-                            }
-                        })
-                        .child(
-                            ListItem::new(name.to_string(), list_colors)
-                                .description_opt(if description.is_empty() {
-                                    None
-                                } else {
-                                    Some(description.to_string())
-                                })
-                                .selected(is_selected),
-                        )
-                        .into_any_element()
-                },
-            )
+                div()
+                    .id(gpui::SharedString::from(format!("favorite-row:{}", row.id)))
+                    .debug_selector(move || selector.clone())
+                    .cursor_pointer()
+                    .on_click(move |_event, window, cx| {
+                        if let Some(app) = entity_clone.upgrade() {
+                            app.update(cx, |this, cx| {
+                                if let Err(message) = this.run_favorite(&fav_id_owned, window, cx) {
+                                    this.notice_failed(message, cx);
+                                }
+                            });
+                        }
+                    })
+                    .child(
+                        ListItem::new(row.name.clone(), list_colors)
+                            .description_opt(row.description.clone())
+                            .icon_kind(
+                                crate::list_item::IconKind::from_icon_hint(&row.icon)
+                                    .unwrap_or_else(|| {
+                                        crate::list_item::IconKind::Svg("Star".into())
+                                    }),
+                            )
+                            .main_menu_theme(self.current_main_menu_theme)
+                            .semantic_id(semantic_id)
+                            .selected(is_selected),
+                    )
+                    .into_any_element()
+            })
             .collect();
 
         let list_element: AnyElement = if count == 0 {
@@ -290,7 +234,7 @@ impl ScriptListApp {
             .flex_col()
             .h_full()
             .min_h(px(0.))
-            .child(crate::list_item::render_section_header(
+            .child(crate::components::builtin_leading_separator::render_builtin_leading_separator(
                 if filter.trim().is_empty() {
                     "Favorites"
                 } else {
@@ -298,7 +242,7 @@ impl ScriptListApp {
                 },
                 None,
                 list_colors,
-                true,
+                self.current_main_menu_theme,
             ))
             .child(div().relative().flex_1().min_h(px(0.)).child(list_element))
             .into_any_element();
@@ -323,39 +267,28 @@ impl ScriptListApp {
         )
     }
 
-    /// Run a favorite script by its ID (script name).
-    fn run_favorite(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        // Try scripts first
-        if let Some(script) = self.scripts.iter().find(|s| s.name == *id) {
-            let path = script.path.to_string_lossy().to_string();
-            tracing::info!(
-                favorite_id = %id,
-                path = %path,
-                action = "run_favorite",
-                "Running favorite script"
-            );
-            self.execute_script_by_path(&path, cx);
-            return;
+    /// Resolve the persisted source before dispatch. Missing and ambiguous
+    /// favorites fail without choosing a same-named replacement.
+    fn run_favorite(
+        &mut self,
+        id: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let target = crate::favorites::resolve_favorite(id, &self.scripts, &self.scriptlets)
+            .ok_or_else(|| "Couldn't run favorite: Source unavailable or ambiguous".to_owned())?;
+        let name = target.name().to_owned();
+        match target {
+            crate::favorites::FavoriteTarget::Script(script) => {
+                let path = script.path.to_string_lossy().into_owned();
+                self.execute_script_by_path(&path, cx);
+            }
+            crate::favorites::FavoriteTarget::Scriptlet(scriptlet) => {
+                let scriptlet = scriptlet.clone();
+                self.execute_scriptlet(&scriptlet, cx);
+            }
         }
-
-        // Try scriptlets
-        if let Some(scriptlet) = self.scriptlets.iter().find(|sl| sl.name == *id) {
-            let scriptlet_clone = scriptlet.clone();
-            tracing::info!(
-                favorite_id = %id,
-                action = "run_favorite_scriptlet",
-                "Running favorite scriptlet"
-            );
-            self.execute_scriptlet(&scriptlet_clone, cx);
-            return;
-        }
-
-        tracing::warn!(
-            favorite_id = %id,
-            action = "favorite_not_found",
-            "Favorite script not found in scripts or scriptlets"
-        );
-        self.notice_failed(format!("Script '{}' not found", id), cx);
+        Ok(FavoritesBrowseListAction::Run.success_message(&name))
     }
 
     pub(crate) fn run_selected_favorite(
@@ -367,8 +300,7 @@ impl ScriptListApp {
         let id = self
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
-        self.run_favorite(&id, window, cx);
-        Ok(action.success_message(&id))
+        self.run_favorite(&id, window, cx)
     }
 
     pub(crate) fn remove_selected_favorite(
@@ -379,6 +311,7 @@ impl ScriptListApp {
         let id = self
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
+        let name = self.favorite_row(&id).name;
 
         tracing::info!(
             favorite_id = %id,
@@ -388,7 +321,7 @@ impl ScriptListApp {
         match script_kit_gpui::favorites::remove_favorite(&id) {
             Ok(_) => {
                 self.clamp_favorites_selection();
-                let success_message = action.success_message(&id);
+                let success_message = action.success_message(&name);
                 self.one_window_notice(crate::line_notice::INFO, success_message.clone(), cx);
                 cx.notify();
                 Ok(success_message)
@@ -412,14 +345,15 @@ impl ScriptListApp {
         let id = self
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
+        let name = self.favorite_row(&id).name;
         let favorites = script_kit_gpui::favorites::load_favorites().unwrap_or_default();
         let Some(original_index) = favorites.script_ids.iter().position(|item| item == &id) else {
-            return Err(action.missing_favorite_message(&id));
+            return Err(action.missing_favorite_message(&name));
         };
         if original_index == 0 {
             return Ok(action
-                .boundary_message(&id)
-                .unwrap_or_else(|| format!("'{id}' is already first")));
+                .boundary_message(&name)
+                .unwrap_or_else(|| format!("'{name}' is already first")));
         }
 
         tracing::info!(
@@ -432,7 +366,7 @@ impl ScriptListApp {
             *selected_index = selected_index.saturating_sub(1);
         }
         cx.notify();
-        Ok(action.success_message(&id))
+        Ok(action.success_message(&name))
     }
 
     pub(crate) fn move_selected_favorite_down(
@@ -443,14 +377,15 @@ impl ScriptListApp {
         let id = self
             .selected_favorite_id()
             .ok_or_else(|| action.selection_required_message().to_string())?;
+        let name = self.favorite_row(&id).name;
         let favorites = script_kit_gpui::favorites::load_favorites().unwrap_or_default();
         let Some(original_index) = favorites.script_ids.iter().position(|item| item == &id) else {
-            return Err(action.missing_favorite_message(&id));
+            return Err(action.missing_favorite_message(&name));
         };
         if original_index + 1 >= favorites.script_ids.len() {
             return Ok(action
-                .boundary_message(&id)
-                .unwrap_or_else(|| format!("'{id}' is already last")));
+                .boundary_message(&name)
+                .unwrap_or_else(|| format!("'{name}' is already last")));
         }
 
         tracing::info!(
@@ -465,6 +400,6 @@ impl ScriptListApp {
         }
         self.clamp_favorites_selection();
         cx.notify();
-        Ok(action.success_message(&id))
+        Ok(action.success_message(&name))
     }
 }

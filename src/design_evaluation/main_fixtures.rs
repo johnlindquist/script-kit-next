@@ -380,6 +380,29 @@ pub(crate) fn mount_main_fixture(
             AppView::PermissionsWizardView { selected_index: 0 }
         }
         "main.favorites-browse" => {
+            // Fixed fictional sources make identity/display regressions
+            // reproducible without publishing the owned sandbox's host path.
+            // This fixture exercises metadata and process-local URL copies.
+            for (script, (file, name, description)) in app.scripts.iter_mut().take(3).zip([
+                (
+                    "release",
+                    "Release Preview",
+                    "Prepare the first deployment",
+                ),
+                ("review", "Review Queue", "Inspect pending changes"),
+                (
+                    "release-other",
+                    "Release Preview",
+                    "Prepare the second deployment",
+                ),
+            ]) {
+                let script = std::sync::Arc::make_mut(script);
+                script.path = format!("/owned-fixtures/favorites/{file}.ts").into();
+                script.name = name.into();
+                script.description = Some(description.into());
+                script.plugin_id = "main".into();
+                script.icon = Some("Star".into());
+            }
             let script_ids = app
                 .scripts
                 .iter()

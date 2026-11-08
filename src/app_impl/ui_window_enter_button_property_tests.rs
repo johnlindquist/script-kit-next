@@ -1085,3 +1085,6 @@ mod staging;
 
 #[path = "ui_window_enter_button_property_tests_chips.rs"]
 mod chips;
+
+#[path = "ui_window_enter_button_property_tests_favorites.rs"]
+mod favorites;

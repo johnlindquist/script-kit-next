@@ -720,7 +720,9 @@ impl ScriptListApp {
             } => self
                 .current_app_commands_selected_visible_row_name(filter, *selected_index)
                 .is_some(),
-            AppView::FavoritesBrowseView { .. } => self.selected_favorite_id().is_some(),
+            AppView::FavoritesBrowseView { .. } => self
+                .selected_favorite_id()
+                .is_some_and(|id| self.favorite_row(&id).available),
             _ => return None,
         })
     }
