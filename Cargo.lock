@@ -7745,7 +7745,7 @@ dependencies = [
 
 [[package]]
 name = "script-kit-gpui"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "age",
  "alacritty_terminal",
