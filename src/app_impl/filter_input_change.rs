@@ -618,6 +618,11 @@ impl ScriptListApp {
                 }
                 return; // Don't run main menu filter logic
             }
+            AppView::ScriptTemplateCatalogView { filter, selected_index, .. } => {
+                self.filter_text = new_text.clone();
+                if Self::sync_builtin_query_state(filter, selected_index, &new_text) { cx.notify(); }
+                return;
+            }
             AppView::NotesBrowseView { search } => {
                 self.filter_text = new_text.clone();
                 if search.query != new_text {

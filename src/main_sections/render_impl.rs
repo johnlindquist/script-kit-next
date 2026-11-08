@@ -309,6 +309,7 @@ impl Render for ScriptListApp {
                 | AppView::BrowserHistoryView { .. }
                 | AppView::NotesBrowseView { .. }
                 | AppView::TipsView { .. }
+                | AppView::ScriptTemplateCatalogView { .. }
                 | AppView::BrowseKitsView { .. }
                 | AppView::InstalledKitsView { .. }
                 | AppView::MiniPrompt { .. }

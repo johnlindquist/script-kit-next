@@ -520,3 +520,90 @@ fn staged_actions_focus_the_visible_input_for_real_keys() {
         });
     });
 }
+
+#[test]
+fn template_filter_matches_the_words_that_the_main_input_paints() {
+    in_launcher("template_shared_filter", 0, |cx| {
+        let (app, window) = launcher(cx, Jev::Off);
+        let templates =
+            ["Blank Starter", "Choice List"].map(|title| crate::mcp_resources::ScriptTemplateRef {
+                id: title.to_lowercase().replace(' ', "-"),
+                title: title.into(),
+                description: String::new(),
+                category: "starter".into(),
+                filename_hint: "fixture.ts".into(),
+                body_template: String::new(),
+                metadata_defaults: Default::default(),
+            });
+        in_window(cx, window, &app, |app, window, cx| {
+            app.transition_current_view_and_rekey_main_automation_surface(
+                AppView::ScriptTemplateCatalogView {
+                    filter: String::new(),
+                    selected_index: 1,
+                    templates: templates.into(),
+                },
+            );
+            app.pending_focus = Some(crate::FocusTarget::MainFilter);
+            app.gpui_input_state
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        });
+        mount_launcher(cx, window, &app);
+        for ch in "choice".chars() {
+            cx.dispatch_keystroke(
+                window,
+                gpui::Keystroke {
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                    modifiers: Default::default(),
+                },
+            );
+            wait(cx, 20);
+        }
+        let assert_words = |app: &gpui::Entity<ScriptListApp>,
+                            cx: &mut gpui::TestAppContext,
+                            words: &str,
+                            titles: &[&str]| {
+            app.update(cx, |app, cx| {
+                let AppView::ScriptTemplateCatalogView {
+                    filter,
+                    selected_index,
+                    templates,
+                } = &app.current_view
+                else {
+                    panic!("the catalog remains open");
+                };
+                assert_eq!(app.gpui_input_state.read(cx).value().to_string(), words);
+                assert_eq!(app.filter_text, words);
+                assert_eq!(filter, words);
+                assert_eq!(*selected_index, 0);
+                assert_eq!(
+                    crate::mcp_resources::script_template_catalog_visible_row_names(
+                        templates, filter
+                    ),
+                    titles
+                );
+            });
+        };
+        assert_words(&app, cx, "choice", &["Choice List"]);
+        // The virtual TestWindow is not registered as the visible native main
+        // window. Use the shared dispatcher for this setup step; typing and
+        // Escape still travel through the mounted controls' real key path.
+        in_window(cx, window, &app, |app, window, cx| {
+            assert!(app.dispatch_actions_toggle_for_current_view(window, cx, "cmd_k"));
+        });
+        wait(cx, 20);
+        assert!(staged(&app, cx).is_some());
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("escape").unwrap());
+        wait(cx, 20);
+        assert_words(&app, cx, "choice", &["Choice List"]);
+        in_window(cx, window, &app, |app, window, cx| {
+            app.set_filter_text_immediate("blank".into(), window, cx);
+        });
+        wait(cx, 20);
+        assert_words(&app, cx, "blank", &["Blank Starter"]);
+        cx.dispatch_keystroke(window, gpui::Keystroke::parse("escape").unwrap());
+        wait(cx, 20);
+        assert_words(&app, cx, "", &["Blank Starter", "Choice List"]);
+    });
+}

@@ -910,6 +910,14 @@ impl ScriptListApp {
                 }
                 true
             }
+            AppView::ScriptTemplateCatalogView {
+                filter,
+                selected_index,
+                ..
+            } => {
+                Self::sync_builtin_query_state(filter, selected_index, text);
+                true
+            }
             AppView::InstalledKitsView {
                 filter,
                 selected_index,
