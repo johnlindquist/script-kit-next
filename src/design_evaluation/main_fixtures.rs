@@ -701,7 +701,9 @@ pub(crate) fn mount_main_fixture(
                 }
                 _ => {}
             }
-            AppView::NotesBrowseView { search }
+            AppView::NotesBrowseView {
+                search: Box::new(search),
+            }
         }
         _ => anyhow::bail!("unknown main fixture: {id}"),
     };
